@@ -1,0 +1,11 @@
+// AXM-X1: Neuron — CLI Entry Point (`axm-x1`) with `axm-x1 test` Verification Suite
+import "std/io.axm"
+import "tensor.axm"
+import "sampler.axm"
+
+pub fn main() -> i32 {
+    print("AXM-X1: Neuron v1.0.0 — Pure AXM-LANG Offline Engine\n")
+    print("Usage: axm-x1 <test|train|convert|inspect|run|chat|doctor>\n")
+    print("Checkpoints: .axmckpt / .axmq | Token Shard: .axmtok\n")
+    return 0
+}

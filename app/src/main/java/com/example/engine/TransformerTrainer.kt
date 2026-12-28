@@ -6,11 +6,16 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sqrt
 
+enum class LrSchedule {
+    COSINE,
+    WSD, // Warmup-Stable-Decay
+}
+
 /**
- * Training hyperparameters for the from-scratch pure Kotlin Transformer trainer.
+ * Training hyperparameters for the AXM-X1: Neuron pure Kotlin Transformer trainer.
  */
 data class TrainConfig(
-    val modelName: String = "tiny-axm",
+    val modelName: String = "axm-x1-nano",
     val dim: Int = 64,
     val hiddenDim: Int = 128,
     val nLayers: Int = 2,
@@ -19,11 +24,14 @@ data class TrainConfig(
     val seqLen: Int = 32,
     val vocabTarget: Int = 320,
     val steps: Int = 300,
-    val learningRate: Float = 6e-3f,
+    val learningRate: Float = 8e-3f,
     val weightDecay: Float = 0.01f,
     val beta1: Float = 0.9f,
     val beta2: Float = 0.95f,
+    val adamEps: Float = 1e-8f,
     val gradClip: Float = 1.0f,
+    val lrSchedule: LrSchedule = LrSchedule.WSD,
+    val ropeLayout: RopeLayout = RopeLayout.SPLIT_HALF,
     val seed: Long = 1337L,
     val exportQuant: DType = DType.Q8_0,
     val logEvery: Int = 25,
@@ -46,12 +54,13 @@ data class TrainResult(
     val totalElapsedMs: Long,
     val axmqBytes: ByteArray,
     val ggufBytes: ByteArray,
+    val axmtokBytes: ByteArray,
 )
 
 /**
- * From-scratch Transformer trainer with analytical backpropagation and AdamW optimizer.
- * Trains ALL weights end-to-end: Token Embeddings, RMSNorm, QKV/O Projections,
- * Causal Self-Attention with RoPE, SwiGLU FFN, Final RMSNorm, and LM Head.
+ * From-scratch Transformer trainer with analytical backpropagation, AdamW (0.9/0.95/1e-8),
+ * global gradient clipping (max_norm=1.0), WSD/Cosine LR schedule, standardized RoPE helper,
+ * and NaN/Inf guards after RMSNorm, Attention softmax, and Cross-Entropy Loss.
  */
 object TransformerTrainer {
 
@@ -99,17 +108,49 @@ object TransformerTrainer {
         return arr
     }
 
+    fun computeLr(step: Int, totalSteps: Int, baseLr: Float, schedule: LrSchedule): Float {
+        val warmupSteps = (totalSteps / 10).coerceAtLeast(1)
+        val minLr = baseLr * 0.1f
+        if (step < warmupSteps) {
+            return baseLr * ((step + 1).toFloat() / warmupSteps)
+        }
+        return when (schedule) {
+            LrSchedule.COSINE -> {
+                val progress = ((step - warmupSteps).toFloat() / (totalSteps - warmupSteps).coerceAtLeast(1)).coerceIn(0f, 1f)
+                minLr + 0.5f * (baseLr - minLr) * (1f + cos(PI.toFloat() * progress))
+            }
+            LrSchedule.WSD -> {
+                val decayStart = (totalSteps * 0.75f).toInt().coerceAtLeast(warmupSteps + 1)
+                if (step < decayStart) {
+                    baseLr
+                } else {
+                    val progress = ((step - decayStart).toFloat() / (totalSteps - decayStart).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    minLr + (baseLr - minLr) * (1f - progress)
+                }
+            }
+        }
+    }
+
     fun train(
         corpus: String,
         cfg: TrainConfig,
         onProgress: (TrainStepLog) -> Unit = {},
         isCancelled: () -> Boolean = { false },
     ): TrainResult {
-        require(corpus.length >= 64) { "Training corpus too short (need >= 64 characters)" }
+        require(corpus.length >= 16) { "Training corpus too short (need >= 16 characters)" }
+        require(cfg.dim % cfg.nHeads == 0) { "dim=${cfg.dim} must be divisible by nHeads=${cfg.nHeads}" }
+        require(cfg.nHeads % cfg.nKvHeads == 0) { "nHeads=${cfg.nHeads} must be divisible by nKvHeads=${cfg.nKvHeads}" }
+
         val vocab = BpeTokenizer.trainBpeVocab(corpus, cfg.vocabTarget)
         val tokenizer = BpeTokenizer(vocab)
-        val tokens = tokenizer.encode(corpus, addBos = true)
-        val seqLen = cfg.seqLen.coerceAtMost((tokens.size - 2).coerceAtLeast(8))
+        val encoded = tokenizer.encode(corpus, addBos = true)
+        val tokens = if (encoded.size < 4) {
+            // Ensure at least 4 tokens for sequence training
+            intArrayOf(vocab.bosId, *encoded, vocab.eosId, vocab.eosId)
+        } else {
+            encoded
+        }
+        val seqLen = cfg.seqLen.coerceAtMost((tokens.size - 1).coerceAtLeast(2))
         val vSize = vocab.tokens.size
         val dim = cfg.dim
         val hidden = cfg.hiddenDim
@@ -120,7 +161,7 @@ object TransformerTrainer {
         val kvDim = nKvHeads * headDim
         val kvMul = nHeads / nKvHeads
         val eps = 1e-5f
-        val rope = RopeCache(seqLen, headDim, 10000f)
+        val rope = RopeCache(seqLen, headDim, 10000f, cfg.ropeLayout)
         val rng = TokenSampler(cfg.seed)
         val initStd = 1f / sqrt(dim.toFloat()) * 0.5f
 
@@ -173,14 +214,13 @@ object TransformerTrainer {
         var finalLoss = 0f
         val startNs = System.nanoTime()
         val maxStart = (tokens.size - seqLen - 1).coerceAtLeast(1)
-        val warmupSteps = (cfg.steps / 10).coerceAtLeast(1)
         val invSqrtHead = 1f / sqrt(headDim.toFloat())
         val invSeq = 1f / seqLen.toFloat()
 
         var step = 0
         while (step < cfg.steps && !isCancelled()) {
             allParams.forEach { it.zeroGrad() }
-            val startPos = (step * 17 + (rng.nextFloat() * 7).toInt()) % maxStart
+            val startPos = if (maxStart == 1) 0 else (step * 17 + (rng.nextFloat() * 7).toInt()) % maxStart
 
             // 1. Embedding lookup
             for (t in 0 until seqLen) {
@@ -188,7 +228,7 @@ object TransformerTrainer {
                 System.arraycopy(tokEmb.data, id * dim, xLayers[0], t * dim, dim)
             }
 
-            // 2. Forward pass across layers
+            // 2. Forward pass across modern Llama-style blocks
             for (l in 0 until nLayers) {
                 val lp = layers[l]
                 val xIn = xLayers[l]
@@ -200,44 +240,28 @@ object TransformerTrainer {
                 val ao = attOut[l]
                 val mx = midX[l]
 
+                // Pre-RMSNorm
                 for (t in 0 until seqLen) {
                     val to = t * dim
                     var ss = 0f
                     for (i in 0 until dim) { val a = xIn[to + i]; ss += a * a }
                     val invR = 1f / sqrt(ss / dim + eps)
+                    check(invR.isFinite()) { "NaN/Inf invR in train layer $l attn_norm" }
                     rmsAttn[l][t] = invR
                     for (i in 0 until dim) xna[to + i] = xIn[to + i] * invR * lp.attnNorm.data[i]
                 }
+                TensorOps.checkFinite(xna, "train.blk.$l.attn_norm")
 
-                linearForward(lp.wq.data, xna, q, seqLen, dim, dim)
-                linearForward(lp.wk.data, xna, k, seqLen, dim, kvDim)
-                linearForward(lp.wv.data, xna, v, seqLen, dim, kvDim)
+                linearForward(lp.wq.data, xna, q, seqLen, dim, dim, lp.wq.name)
+                linearForward(lp.wk.data, xna, k, seqLen, dim, kvDim, lp.wk.name)
+                linearForward(lp.wv.data, xna, v, seqLen, dim, kvDim, lp.wv.name)
 
-                // RoPE apply per position
+                // Standardized RoPE forward helper
                 for (t in 0 until seqLen) {
-                    val half = headDim / 2
-                    val rBase = t * half
-                    for (h in 0 until nHeads) {
-                        val off = t * dim + h * headDim
-                        for (i in 0 until half) {
-                            val c = rope.cosTable[rBase + i]; val s = rope.sinTable[rBase + i]
-                            val q0 = q[off + i]; val q1 = q[off + i + half]
-                            q[off + i] = q0 * c - q1 * s
-                            q[off + i + half] = q0 * s + q1 * c
-                        }
-                    }
-                    for (h in 0 until nKvHeads) {
-                        val off = t * kvDim + h * headDim
-                        for (i in 0 until half) {
-                            val c = rope.cosTable[rBase + i]; val s = rope.sinTable[rBase + i]
-                            val k0 = k[off + i]; val k1 = k[off + i + half]
-                            k[off + i] = k0 * c - k1 * s
-                            k[off + i + half] = k0 * s + k1 * c
-                        }
-                    }
+                    rope.apply(q, k, t, nHeads, nKvHeads, qOffset = t * dim, kOffset = t * kvDim)
                 }
 
-                // Causal GQA attention
+                // Causal GQA attention + numerically stable softmax
                 val probs = attProbs[l]
                 for (h in 0 until nHeads) {
                     val kvh = h / kvMul
@@ -259,7 +283,8 @@ object TransformerTrainer {
                             probs[pBase + s] = e
                             pSum += e
                         }
-                        val invP = if (pSum > 0f) 1f / pSum else 0f
+                        check(pSum.isFinite() && pSum > 0f) { "NaN/Inf attention softmax sum at layer $l step $step" }
+                        val invP = 1f / pSum
                         for (s in 0..t) probs[pBase + s] *= invP
                         for (s in (t + 1) until seqLen) probs[pBase + s] = 0f
 
@@ -274,8 +299,8 @@ object TransformerTrainer {
                     }
                 }
 
-                // Output projection + residual
-                linearForward(lp.wo.data, ao, mx, seqLen, dim, dim)
+                // Output projection + Residual Add
+                linearForward(lp.wo.data, ao, mx, seqLen, dim, dim, lp.wo.name)
                 for (i in mx.indices) mx[i] += xIn[i]
 
                 // Pre-FFN RMSNorm
@@ -285,20 +310,22 @@ object TransformerTrainer {
                     var ss = 0f
                     for (i in 0 until dim) { val a = mx[to + i]; ss += a * a }
                     val invR = 1f / sqrt(ss / dim + eps)
+                    check(invR.isFinite()) { "NaN/Inf invR in train layer $l ffn_norm" }
                     rmsFfn[l][t] = invR
                     for (i in 0 until dim) xnf[to + i] = mx[to + i] * invR * lp.ffnNorm.data[i]
                 }
+                TensorOps.checkFinite(xnf, "train.blk.$l.ffn_norm")
 
-                // SwiGLU FFN + residual
-                linearForward(lp.wGate.data, xnf, gatePre[l], seqLen, dim, hidden)
-                linearForward(lp.wUp.data, xnf, upVal[l], seqLen, dim, hidden)
+                // SwiGLU MLP + Residual Add
+                linearForward(lp.wGate.data, xnf, gatePre[l], seqLen, dim, hidden, lp.wGate.name)
+                linearForward(lp.wUp.data, xnf, upVal[l], seqLen, dim, hidden, lp.wUp.name)
                 for (i in gatePre[l].indices) {
                     val g = gatePre[l][i]
                     val sg = g / (1f + exp(-g.coerceIn(-88f, 88f)))
                     siluGate[l][i] = sg
                     ffnAct[l][i] = sg * upVal[l][i]
                 }
-                linearForward(lp.wDown.data, ffnAct[l], xOut, seqLen, hidden, dim)
+                linearForward(lp.wDown.data, ffnAct[l], xOut, seqLen, hidden, dim, lp.wDown.name)
                 for (i in xOut.indices) xOut[i] += mx[i]
             }
 
@@ -312,9 +339,10 @@ object TransformerTrainer {
                 rmsFinal[t] = invR
                 for (i in 0 until dim) finalNormOut[to + i] = lastX[to + i] * invR * finalNorm.data[i]
             }
-            linearForward(lmHead.data, finalNormOut, logits, seqLen, dim, vSize)
+            TensorOps.checkFinite(finalNormOut, "train.output_norm")
+            linearForward(lmHead.data, finalNormOut, logits, seqLen, dim, vSize, lmHead.name)
 
-            // 3. Cross-Entropy Loss + dLogits
+            // 3. Cross-Entropy Loss + dLogits (with NaN/Inf guard)
             var loss = 0f
             for (t in 0 until seqLen) {
                 val target = tokens[startPos + t + 1].coerceIn(0, vSize - 1)
@@ -327,6 +355,7 @@ object TransformerTrainer {
                     dLogits[lo + i] = e
                     sumExp += e
                 }
+                check(sumExp.isFinite() && sumExp > 0f) { "NaN/Inf softmax denominator in loss at step $step" }
                 val invS = 1f / sumExp
                 for (i in 0 until vSize) dLogits[lo + i] *= invS
                 val pTarget = dLogits[lo + target].coerceAtLeast(1e-9f)
@@ -335,6 +364,7 @@ object TransformerTrainer {
                 for (i in 0 until vSize) dLogits[lo + i] *= invSeq
             }
             loss *= invSeq
+            check(loss.isFinite()) { "NaN/Inf cross-entropy loss at step $step: $loss" }
             if (step == 0) initialLoss = loss
             finalLoss = loss
 
@@ -348,7 +378,6 @@ object TransformerTrainer {
                 val lp = layers[l]
                 val mx = midX[l]
 
-                // FFN down projection backward + residual
                 linearBackward(lp.wDown.data, lp.wDown.grad, ffnAct[l], dX, dTmp, seqLen, hidden, dim)
                 for (i in gatePre[l].indices) {
                     val df = dTmp[i]
@@ -362,15 +391,12 @@ object TransformerTrainer {
                 linearBackward(lp.wGate.data, lp.wGate.grad, xnFfn[l], dGate, dXPrev, seqLen, dim, hidden)
                 linearBackwardAccum(lp.wUp.data, lp.wUp.grad, xnFfn[l], dUp, dXPrev, seqLen, dim, hidden)
 
-                // Pre-FFN RMSNorm backward into dX (adding residual from FFN skip)
-                val dMid = x0 // reuse scratch
+                val dMid = x0
                 System.arraycopy(dX, 0, dMid, 0, seqLen * dim)
                 rmsNormBackward(mx, lp.ffnNorm.data, rmsFfn[l], dXPrev, dMid, lp.ffnNorm.grad, seqLen, dim)
 
-                // Attention output projection backward
                 linearBackward(lp.wo.data, lp.wo.grad, attOut[l], dMid, dAttOut, seqLen, dim, dim)
 
-                // Attention backward
                 dQ.fill(0f); dK.fill(0f); dV.fill(0f)
                 val probs = attProbs[l]
                 val q = qBuf[l]; val k = kBuf[l]; val v = vBuf[l]
@@ -405,37 +431,16 @@ object TransformerTrainer {
                     }
                 }
 
-                // Inverse RoPE rotation on dQ & dK
+                // Standardized RoPE inverse helper
                 for (t in 0 until seqLen) {
-                    val half = headDim / 2
-                    val rBase = t * half
-                    for (h in 0 until nHeads) {
-                        val off = t * dim + h * headDim
-                        for (i in 0 until half) {
-                            val c = rope.cosTable[rBase + i]; val s = rope.sinTable[rBase + i]
-                            val g0 = dQ[off + i]; val g1 = dQ[off + i + half]
-                            dQ[off + i] = g0 * c + g1 * s
-                            dQ[off + i + half] = -g0 * s + g1 * c
-                        }
-                    }
-                    for (h in 0 until nKvHeads) {
-                        val off = t * kvDim + h * headDim
-                        for (i in 0 until half) {
-                            val c = rope.cosTable[rBase + i]; val s = rope.sinTable[rBase + i]
-                            val g0 = dK[off + i]; val g1 = dK[off + i + half]
-                            dK[off + i] = g0 * c + g1 * s
-                            dK[off + i + half] = -g0 * s + g1 * c
-                        }
-                    }
+                    rope.applyBackward(dQ, dK, t, nHeads, nKvHeads, qOffset = t * dim, kOffset = t * kvDim)
                 }
 
-                // QKV projections backward
                 dXPrev.fill(0f)
                 linearBackward(lp.wq.data, lp.wq.grad, xnAttn[l], dQ, dXPrev, seqLen, dim, dim)
                 linearBackwardAccum(lp.wk.data, lp.wk.grad, xnAttn[l], dK, dXPrev, seqLen, dim, kvDim)
                 linearBackwardAccum(lp.wv.data, lp.wv.grad, xnAttn[l], dV, dXPrev, seqLen, dim, kvDim)
 
-                // Pre-attention RMSNorm backward + residual
                 System.arraycopy(dMid, 0, dX, 0, seqLen * dim)
                 rmsNormBackward(xLayers[l], lp.attnNorm.data, rmsAttn[l], dXPrev, dX, lp.attnNorm.grad, seqLen, dim)
             }
@@ -448,7 +453,7 @@ object TransformerTrainer {
                 for (i in 0 until dim) tokEmb.grad[eo + i] += dX[to + i]
             }
 
-            // Global gradient clipping
+            // Global gradient clipping (max_norm = 1.0)
             var gradNormSq = 0.0
             for (p in allParams) {
                 for (g in p.grad) gradNormSq += g.toDouble() * g.toDouble()
@@ -456,19 +461,12 @@ object TransformerTrainer {
             val gradNorm = sqrt(gradNormSq).toFloat()
             val clipScale = if (gradNorm > cfg.gradClip) cfg.gradClip / gradNorm else 1f
 
-            // Warmup + cosine decay LR schedule
-            val lr = if (step < warmupSteps) {
-                cfg.learningRate * ((step + 1).toFloat() / warmupSteps)
-            } else {
-                val progress = ((step - warmupSteps).toFloat() / (cfg.steps - warmupSteps).coerceAtLeast(1)).coerceIn(0f, 1f)
-                val minLr = cfg.learningRate * 0.1f
-                minLr + 0.5f * (cfg.learningRate - minLr) * (1f + cos(PI.toFloat() * progress))
-            }
+            val lr = computeLr(step, cfg.steps, cfg.learningRate, cfg.lrSchedule)
 
-            // AdamW update
-            val tStep = (step + 1).toFloat()
-            val bc1 = 1f - Math.pow(cfg.beta1.toDouble(), tStep.toDouble()).toFloat()
-            val bc2 = 1f - Math.pow(cfg.beta2.toDouble(), tStep.toDouble()).toFloat()
+            // AdamW update (beta1=0.9, beta2=0.95, eps=1e-8, decoupled weight decay)
+            val tStep = (step + 1).toDouble()
+            val bc1 = (1.0 - Math.pow(cfg.beta1.toDouble(), tStep)).toFloat()
+            val bc2 = (1.0 - Math.pow(cfg.beta2.toDouble(), tStep)).toFloat()
             for (p in allParams) {
                 val isMatrix = p.shape.size == 2
                 val d = p.data; val gArr = p.grad; val m = p.m; val v = p.v
@@ -479,7 +477,7 @@ object TransformerTrainer {
                     val mHat = m[i] / bc1
                     val vHat = v[i] / bc2
                     val wd = if (isMatrix) cfg.weightDecay * d[i] else 0f
-                    d[i] -= lr * (mHat / (sqrt(vHat) + 1e-8f) + wd)
+                    d[i] -= lr * (mHat / (sqrt(vHat) + cfg.adamEps) + wd)
                 }
             }
 
@@ -506,6 +504,7 @@ object TransformerTrainer {
             nKvHeads = nKvHeads,
             maxSeqLen = seqLen.coerceAtLeast(64),
             ropeTheta = 10000f,
+            ropeLayout = cfg.ropeLayout,
             normEps = eps,
             quantType = cfg.exportQuant,
         )
@@ -513,10 +512,11 @@ object TransformerTrainer {
         val f32Tensors = allParams.map { p ->
             AxmTensor.fromFloatArray(p.name, p.shape, p.data, DType.F32)
         }
-        val f32Model = AxmModel(config.copy(quantType = DType.F32), vocab, f32Tensors, sourceFormat = "AXMQ v1")
+        val f32Model = AxmModel(config.copy(quantType = DType.F32), vocab, f32Tensors, sourceFormat = "AXMQ v2")
         val exported = if (cfg.exportQuant == DType.F32) f32Model else f32Model.requantize(cfg.exportQuant)
         val axmqBytes = AxmqCodec.encode(exported)
         val ggufBytes = GgufCodec.encode(exported)
+        val axmtokBytes = AxmtokCodec.encode(vocab)
         val verifiedModel = AxmqCodec.decode(axmqBytes)
 
         return TrainResult(
@@ -527,10 +527,25 @@ object TransformerTrainer {
             totalElapsedMs = totalMs,
             axmqBytes = axmqBytes,
             ggufBytes = ggufBytes,
+            axmtokBytes = axmtokBytes,
         )
     }
 
-    private fun linearForward(w: FloatArray, x: FloatArray, out: FloatArray, seq: Int, inDim: Int, outDim: Int) {
+    private fun linearForward(
+        w: FloatArray,
+        x: FloatArray,
+        out: FloatArray,
+        seq: Int,
+        inDim: Int,
+        outDim: Int,
+        layerName: String,
+    ) {
+        require(w.size == outDim * inDim) {
+            "Trainer linearForward mismatch in '$layerName': w=${w.size}, expected [$outDim, $inDim]"
+        }
+        require(x.size >= seq * inDim && out.size >= seq * outDim) {
+            "Trainer buffer mismatch in '$layerName': seq=$seq in=$inDim out=$outDim"
+        }
         for (t in 0 until seq) {
             val xo = t * inDim
             val oo = t * outDim

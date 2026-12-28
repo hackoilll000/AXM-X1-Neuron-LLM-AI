@@ -1,0 +1,24 @@
+// AXM-X1: Neuron — Strict Argmax + Seeded Sampler & Exact Special Token Constants (AXM-LANG)
+
+pub const TOK_PAD: i32 = 0       // <|pad|>
+pub const TOK_BOS: i32 = 1       // <|bos|>
+pub const TOK_EOS: i32 = 2       // <|eos|>
+pub const TOK_USER: i32 = 3      // <|user|>
+pub const TOK_ASSISTANT: i32 = 4 // <|assistant|>
+
+pub fn sample_argmax_strict(logits: *f32, n: i32) -> i32 {
+    let mut best_idx: i32 = -1
+    let mut best_val: f32 = -1.0e30
+    let mut i: i32 = 0
+    while i < n {
+        let v: f32 = logits[i]
+        if is_nan_f32(v) == 0 && is_inf_f32(v) == 0 {
+            if best_idx == -1 || v > best_val {
+                best_val = v
+                best_idx = i
+            }
+        }
+        i = i + 1
+    }
+    return best_idx
+}

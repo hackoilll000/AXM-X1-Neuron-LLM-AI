@@ -25,16 +25,22 @@ sealed interface StreamEvent {
 }
 
 /**
- * Pure Kotlin autoregressive streaming inference runtime with contiguous KvCache,
- * precomputed RoPE tables, and AXM-SEC-201 style Secret<String> zero-trust isolation.
+ * Pure Kotlin autoregressive streaming inference runtime for AXM-X1: Neuron.
+ * Implements modern Llama-style Pre-RMSNorm blocks, standardized RoPE layout,
+ * single-row quantized embedding lookup, strict shape assertions, NaN/Inf guards,
+ * streaming UTF-8 decoding, and safe KV-cache release on unload.
  */
 class InferenceEngine(val model: AxmModel) {
     private val cfg = model.config
-    private val tokenizer = BpeTokenizer(model.vocab)
-    private val rope = RopeCache(cfg.maxSeqLen, cfg.headDim, cfg.ropeTheta)
+    val tokenizer = BpeTokenizer(model.vocab)
+    private val rope = RopeCache(cfg.maxSeqLen, cfg.headDim, cfg.ropeTheta, cfg.ropeLayout)
     private val kvCache = KvCache(cfg.nLayers, cfg.maxSeqLen, cfg.kvDim)
 
-    // Pre-allocated single-token activation scratch buffers (zero GC churn during decode)
+    @Volatile
+    var isReleased: Boolean = false
+        private set
+
+    // Pre-allocated single-token activation scratch buffers
     private val x = FloatArray(cfg.dim)
     private val xb = FloatArray(cfg.dim)
     private val xb2 = FloatArray(cfg.dim)
@@ -60,13 +66,40 @@ class InferenceEngine(val model: AxmModel) {
     private val wUp = Array(cfg.nLayers) { l -> model.tensor("blk.$l.ffn_up.weight") }
     private val wDown = Array(cfg.nLayers) { l -> model.tensor("blk.$l.ffn_down.weight") }
 
+    init {
+        require(tokEmb.shape.size == 2 && tokEmb.shape[0] == cfg.vocabSize && tokEmb.shape[1] == cfg.dim) {
+            "Embedding shape mismatch in '${tokEmb.name}': expected [${cfg.vocabSize}, ${cfg.dim}], got ${tokEmb.shape.contentToString()}"
+        }
+        require(finalNorm.size == cfg.dim) {
+            "Final norm mismatch in 'output_norm.weight': expected [${cfg.dim}], got [${finalNorm.size}]"
+        }
+    }
+
+    /**
+     * Releases KV cache and zeros scratch buffers when unloading a model.
+     */
+    fun release() {
+        if (!isReleased) {
+            isReleased = true
+            kvCache.release()
+            x.fill(0f); xb.fill(0f); xb2.fill(0f)
+            q.fill(0f); k.fill(0f); v.fill(0f)
+            attOut.fill(0f); attScratch.fill(0f)
+            hb.fill(0f); hb2.fill(0f); logits.fill(0f)
+        }
+    }
+
+    /**
+     * Single-row embedding lookup — avoids dequantizing the whole vocab table on each step.
+     */
     private fun embedLookup(tokenId: Int, dst: FloatArray) {
         val id = tokenId.coerceIn(0, cfg.vocabSize - 1)
+        val dim = cfg.dim
+        val raw = tokEmb.rawBytes
         when (tokEmb.dtype) {
             DType.F32 -> {
-                var bo = id * cfg.dim * 4
-                val raw = tokEmb.rawBytes
-                for (i in 0 until cfg.dim) {
+                var bo = id * dim * 4
+                for (i in 0 until dim) {
                     val bits = (raw[bo].toInt() and 0xFF) or
                         ((raw[bo + 1].toInt() and 0xFF) shl 8) or
                         ((raw[bo + 2].toInt() and 0xFF) shl 16) or
@@ -75,18 +108,58 @@ class InferenceEngine(val model: AxmModel) {
                     bo += 4
                 }
             }
-            else -> {
-                val all = tokEmb.toFloatArray()
-                System.arraycopy(all, id * cfg.dim, dst, 0, cfg.dim)
+            DType.F16 -> {
+                var bo = id * dim * 2
+                for (i in 0 until dim) {
+                    val h = ((raw[bo].toInt() and 0xFF) or ((raw[bo + 1].toInt() and 0xFF) shl 8)).toShort()
+                    dst[i] = Quantization.halfToFloat(h)
+                    bo += 2
+                }
+            }
+            DType.Q8_0 -> {
+                val bs = Quantization.BLOCK_SIZE
+                val rowElemStart = id * dim
+                for (i in 0 until dim) {
+                    val elemIdx = rowElemStart + i
+                    val blockIdx = elemIdx / bs
+                    val inBlock = elemIdx % bs
+                    val bo = blockIdx * 34
+                    val d = Quantization.halfToFloat(
+                        ((raw[bo].toInt() and 0xFF) or ((raw[bo + 1].toInt() and 0xFF) shl 8)).toShort()
+                    )
+                    dst[i] = raw[bo + 2 + inBlock].toInt() * d
+                }
+            }
+            DType.Q4_0 -> {
+                val bs = Quantization.BLOCK_SIZE
+                val rowElemStart = id * dim
+                for (i in 0 until dim) {
+                    val elemIdx = rowElemStart + i
+                    val blockIdx = elemIdx / bs
+                    val inBlock = elemIdx % bs
+                    val bo = blockIdx * 18
+                    val d = Quantization.halfToFloat(
+                        ((raw[bo].toInt() and 0xFF) or ((raw[bo + 1].toInt() and 0xFF) shl 8)).toShort()
+                    )
+                    val packedByte = if (inBlock < 16) raw[bo + 2 + inBlock].toInt() and 0xFF
+                    else raw[bo + 2 + (inBlock - 16)].toInt() and 0xFF
+                    val qVal = if (inBlock < 16) (packedByte and 0x0F) - 8 else ((packedByte ushr 4) and 0x0F) - 8
+                    dst[i] = qVal * d
+                }
             }
         }
+        TensorOps.checkFinite(dst, "embedLookup(token=$id)")
     }
 
     fun forwardToken(tokenId: Int, pos: Int): FloatArray {
+        check(!isReleased) { "InferenceEngine.forwardToken() called after release()" }
+        require(pos in 0 until cfg.maxSeqLen) { "pos=$pos exceeds maxSeqLen=${cfg.maxSeqLen}" }
+
         embedLookup(tokenId, x)
 
         for (l in 0 until cfg.nLayers) {
-            TensorOps.rmsNorm(x, attnNorms[l], xb, cfg.normEps)
+            // Pre-RMSNorm -> QKV -> RoPE -> Causal GQA -> Wo -> Residual Add
+            TensorOps.rmsNorm(x, attnNorms[l], xb, cfg.normEps, "blk.$l.attn_norm")
             TensorOps.matmul(wq[l], xb, q, cfg.dim, cfg.dim)
             TensorOps.matmul(wk[l], xb, k, cfg.kvDim, cfg.dim)
             TensorOps.matmul(wv[l], xb, v, cfg.kvDim, cfg.dim)
@@ -109,7 +182,8 @@ class InferenceEngine(val model: AxmModel) {
             TensorOps.matmul(wo[l], attOut, xb2, cfg.dim, cfg.dim)
             for (i in 0 until cfg.dim) x[i] += xb2[i]
 
-            TensorOps.rmsNorm(x, ffnNorms[l], xb, cfg.normEps)
+            // Pre-RMSNorm -> SwiGLU MLP -> Residual Add
+            TensorOps.rmsNorm(x, ffnNorms[l], xb, cfg.normEps, "blk.$l.ffn_norm")
             TensorOps.matmul(wGate[l], xb, hb, cfg.hiddenDim, cfg.dim)
             TensorOps.matmul(wUp[l], xb, hb2, cfg.hiddenDim, cfg.dim)
             TensorOps.swiglu(hb, hb2, hb)
@@ -117,14 +191,29 @@ class InferenceEngine(val model: AxmModel) {
             for (i in 0 until cfg.dim) x[i] += xb2[i]
         }
 
-        TensorOps.rmsNorm(x, finalNorm, xb, cfg.normEps)
+        // Final RMSNorm -> LM Head
+        TensorOps.rmsNorm(x, finalNorm, xb, cfg.normEps, "output_norm")
         TensorOps.matmul(lmHead, xb, logits, cfg.vocabSize, cfg.dim)
+        TensorOps.checkFinite(logits, "lm_head.logits")
         return logits
     }
 
     /**
-     * Streams tokens from a zero-trust wrapped `Secret<String>` prompt.
+     * Evaluates a token sequence cleanly and returns a copy of the final position logits.
      */
+    fun evalLogits(tokenIds: IntArray): FloatArray {
+        check(!isReleased) { "InferenceEngine.evalLogits() called after release()" }
+        require(tokenIds.isNotEmpty() && tokenIds.size <= cfg.maxSeqLen) {
+            "Sequence length ${tokenIds.size} out of bounds [1, ${cfg.maxSeqLen}]"
+        }
+        kvCache.clear()
+        var out = logits
+        for (pos in tokenIds.indices) {
+            out = forwardToken(tokenIds[pos], pos)
+        }
+        return out.copyOf()
+    }
+
     fun generateStream(
         secretPrompt: Secret<String>,
         systemPrompt: String = "",
@@ -132,6 +221,7 @@ class InferenceEngine(val model: AxmModel) {
         maxTokens: Int = 64,
         samplerConfig: SamplerConfig = SamplerConfig(),
     ): Flow<StreamEvent> = flow {
+        check(!isReleased) { "InferenceEngine.generateStream() called after release()" }
         val promptText = secretPrompt.withLocalOfflineScope { raw ->
             tokenizer.formatPrompt(raw, systemPrompt, template)
         }
@@ -139,8 +229,8 @@ class InferenceEngine(val model: AxmModel) {
         kvCache.clear()
 
         val maxCtx = cfg.maxSeqLen
-        val effectivePrompt = if (promptIds.size >= maxCtx - 2) {
-            promptIds.copyOfRange(promptIds.size - (maxCtx - 2), promptIds.size)
+        val effectivePrompt = if (promptIds.size >= maxCtx - 1) {
+            promptIds.copyOfRange(promptIds.size - (maxCtx - 1), promptIds.size)
         } else {
             promptIds
         }
@@ -162,6 +252,7 @@ class InferenceEngine(val model: AxmModel) {
         val prefillMs = (tPrefillEnd - tStart) / 1_000_000.0
         val prefillTps = if (prefillMs > 0.0) effectivePrompt.size * 1000.0 / prefillMs else 0.0
 
+        val utf8Stream = Utf8StreamDecoder()
         val outText = StringBuilder()
         val generatedIds = ArrayList<Int>(maxTokens)
         var ttftMs = prefillMs
@@ -169,13 +260,13 @@ class InferenceEngine(val model: AxmModel) {
         val decodeStart = System.nanoTime()
         var peakHeap = usedHeapMb()
 
-        val steps = maxTokens.coerceAtMost(maxCtx - pos)
+        val steps = maxTokens.coerceAtMost((maxCtx - pos).coerceAtLeast(0))
         for (i in 0 until steps) {
             coroutineContext.ensureActive()
             val nextId = sampler.sample(lastLogits, recent, recentCount, samplerConfig)
-            if (nextId == model.vocab.eosId && i > 2) break
+            if (nextId == model.vocab.eosId && i > 0) break
 
-            val piece = tokenizer.decodeToken(nextId)
+            val piece = utf8Stream.push(tokenizer.tokenBytes(nextId))
             generatedIds.add(nextId)
             outText.append(piece)
             if (recentCount < recent.size) recent[recentCount++] = nextId
@@ -202,8 +293,13 @@ class InferenceEngine(val model: AxmModel) {
             if (pos < maxCtx - 1) {
                 lastLogits = forwardToken(nextId, pos)
                 pos++
+            } else {
+                break
             }
         }
+
+        val tail = utf8Stream.flush()
+        if (tail.isNotEmpty()) outText.append(tail)
 
         val decodeMs = (System.nanoTime() - decodeStart) / 1_000_000.0
         val finalTelemetry = InferenceTelemetry(
@@ -220,18 +316,27 @@ class InferenceEngine(val model: AxmModel) {
     }
 
     /**
-     * Synchronous generation helper for unit tests and CLI-style benchmarks.
+     * Synchronous deterministic generation helper for unit tests and CLI benchmarks.
      */
     fun generateBlocking(
         prompt: String,
         maxTokens: Int = 32,
         samplerConfig: SamplerConfig = SamplerConfig(),
+        template: ChatTemplate = ChatTemplate.RAW,
+        addBos: Boolean = true,
     ): Pair<String, InferenceTelemetry> {
+        check(!isReleased) { "InferenceEngine.generateBlocking() called after release()" }
         val secret = Secret.wrap(prompt)
-        val promptIds = secret.withLocalOfflineScope { tokenizer.encode(it, addBos = true) }
+        val formatted = secret.withLocalOfflineScope { tokenizer.formatPrompt(it, "", template) }
+        val promptIds = tokenizer.encode(formatted, addBos = addBos)
         kvCache.clear()
+
         val maxCtx = cfg.maxSeqLen
-        val eff = if (promptIds.size >= maxCtx - 2) promptIds.copyOfRange(promptIds.size - (maxCtx - 2), promptIds.size) else promptIds
+        val eff = if (promptIds.size >= maxCtx - 1) {
+            promptIds.copyOfRange(promptIds.size - (maxCtx - 1), promptIds.size)
+        } else {
+            promptIds
+        }
         val sampler = TokenSampler(samplerConfig.seed)
         val recent = IntArray(maxTokens + eff.size)
         var recentCount = 0
@@ -243,24 +348,28 @@ class InferenceEngine(val model: AxmModel) {
         val t1 = System.nanoTime()
         val prefillMs = (t1 - t0) / 1_000_000.0
 
+        val utf8Stream = Utf8StreamDecoder()
         val sb = StringBuilder()
         var ttftMs = prefillMs
         var gen = 0
         var pos = eff.size
         val td0 = System.nanoTime()
-        val limit = maxTokens.coerceAtMost(maxCtx - pos)
+        val limit = maxTokens.coerceAtMost((maxCtx - pos).coerceAtLeast(0))
         for (i in 0 until limit) {
             val next = sampler.sample(lastLogits, recent, recentCount, samplerConfig)
-            if (next == model.vocab.eosId && i > 2) break
-            sb.append(tokenizer.decodeToken(next))
+            if (next == model.vocab.eosId && i > 0) break
+            sb.append(utf8Stream.push(tokenizer.tokenBytes(next)))
             gen++
             if (recentCount < recent.size) recent[recentCount++] = next
             if (i == 0) ttftMs = (System.nanoTime() - t0) / 1_000_000.0
             if (pos < maxCtx - 1) {
                 lastLogits = forwardToken(next, pos)
                 pos++
+            } else {
+                break
             }
         }
+        sb.append(utf8Stream.flush())
         val tdMs = (System.nanoTime() - td0) / 1_000_000.0
         val tel = InferenceTelemetry(
             promptTokens = eff.size,

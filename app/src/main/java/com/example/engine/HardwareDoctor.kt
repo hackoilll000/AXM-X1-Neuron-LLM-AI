@@ -82,7 +82,7 @@ object HardwareDoctor {
             androidVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
             hasInternetPermission = hasNet,
             axmcHostStatus = "Host CLI build required (axmc + NDK unavailable in container)",
-            runtimeEngine = "AXM-AI Pure Kotlin Offline Engine v1.0.0",
+            runtimeEngine = "AXM-X1: Neuron Pure Offline Engine v1.0.0",
         )
     }
 }

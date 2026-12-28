@@ -161,7 +161,7 @@ fun TrainScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ChipSelectorRow("STEPS", listOf(60, 120, 200, 300), state.trainSteps, { "$it" }, onSelectSteps)
-                    ChipSelectorRow("EMBED DIM", listOf(48, 64, 96), state.trainDim, { "d=$it" }, onSelectDim)
+                    ChipSelectorRow("EMBED DIM", listOf(32, 64, 96), state.trainDim, { "d=$it" }, onSelectDim)
                     ChipSelectorRow("LAYERS", listOf(2, 3, 4), state.trainLayers, { "${it}L" }, onSelectLayers)
                     ChipSelectorRow("EXPORT QUANT", listOf(DType.F32, DType.Q8_0, DType.Q4_0), state.trainQuant, { it.label }, onSelectQuant)
                 }

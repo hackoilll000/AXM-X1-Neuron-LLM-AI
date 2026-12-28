@@ -3,7 +3,7 @@ package com.example.engine
 import kotlin.math.exp
 
 /**
- * Deterministic sampling configuration for autoregressive decoding.
+ * Deterministic sampling configuration for autoregressive decoding in AXM-X1: Neuron.
  */
 data class SamplerConfig(
     val temperature: Float = 0.7f,
@@ -15,7 +15,7 @@ data class SamplerConfig(
 )
 
 /**
- * Deterministic SplitMix64 PRNG + Temperature / Top-K / Top-P (Nucleus) / Min-P / Repetition Penalty sampler.
+ * Deterministic SplitMix64 PRNG + Strict Argmax (temp <= 0.0) + Top-K / Top-P / Min-P sampler.
  */
 class TokenSampler(private var state: Long) {
 
@@ -30,10 +30,32 @@ class TokenSampler(private var state: Long) {
     fun nextFloat(): Float = ((nextULong() ushr 40).toLong() / 16777216.0f)
 
     fun sample(logits: FloatArray, recentTokens: IntArray, recentCount: Int, cfg: SamplerConfig): Int {
+        require(logits.isNotEmpty()) { "Logits array must not be empty" }
         val n = logits.size
-        val work = logits.copyOf()
 
-        // Repetition penalty
+        // Strict greedy argmax when temperature <= 0.0:
+        // Zero PRNG consumption, zero repetition-penalty distortion, deterministic lowest-index tie-break.
+        if (cfg.temperature <= 0.0f) {
+            var bestIdx = -1
+            var bestVal = Float.NEGATIVE_INFINITY
+            for (i in 0 until n) {
+                val v = logits[i]
+                if (!v.isFinite()) continue
+                if (bestIdx == -1 || v > bestVal) {
+                    bestVal = v
+                    bestIdx = i
+                }
+            }
+            check(bestIdx >= 0) { "All logits are NaN/Inf during greedy argmax" }
+            return bestIdx
+        }
+
+        val work = logits.copyOf()
+        for (i in 0 until n) {
+            check(work[i].isFinite()) { "Non-finite logit at token $i: ${work[i]}" }
+        }
+
+        // Repetition penalty (applied only during stochastic sampling)
         if (cfg.repetitionPenalty != 1.0f && recentCount > 0) {
             val penalty = cfg.repetitionPenalty
             for (i in 0 until recentCount) {
@@ -44,20 +66,7 @@ class TokenSampler(private var state: Long) {
             }
         }
 
-        // Greedy decode
-        if (cfg.temperature <= 0.0f) {
-            var bestIdx = 0
-            var bestVal = work[0]
-            for (i in 1 until n) {
-                if (work[i] > bestVal) {
-                    bestVal = work[i]
-                    bestIdx = i
-                }
-            }
-            return bestIdx
-        }
-
-        // Temperature scaling + stable softmax
+        // Temperature scaling + numerically stable softmax
         val invTemp = 1f / cfg.temperature
         var maxLogit = Float.NEGATIVE_INFINITY
         for (i in 0 until n) {
@@ -74,7 +83,8 @@ class TokenSampler(private var state: Long) {
             probs[i] = p
             sum += p
         }
-        val invSum = if (sum > 0f) 1f / sum else 1f
+        check(sum.isFinite() && sum > 0f) { "Non-finite softmax denominator in TokenSampler: $sum" }
+        val invSum = 1f / sum
         for (i in 0 until n) {
             probs[i] *= invSum
             if (probs[i] > maxProb) maxProb = probs[i]

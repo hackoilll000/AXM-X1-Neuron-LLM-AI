@@ -36,10 +36,14 @@ class ModelRepository(private val context: Context) {
 
     fun listSavedModels(): List<StoredModelInfo> {
         val files = modelsDir.listFiles { f ->
-            f.isFile && (f.name.endsWith(".axmq") || f.name.endsWith(".gguf"))
+            f.isFile && (f.name.endsWith(".axmq") || f.name.endsWith(".axmckpt") || f.name.endsWith(".gguf"))
         }?.sortedByDescending { it.lastModified() } ?: return emptyList()
         return files.map { f ->
-            val fmt = if (f.name.endsWith(".axmq")) "AXMQ v1" else "GGUF v3"
+            val fmt = when {
+                f.name.endsWith(".axmckpt") -> "AXMCKPT v2"
+                f.name.endsWith(".axmq") -> "AXMQ v2"
+                else -> "GGUF v3"
+            }
             StoredModelInfo(
                 fileName = f.name,
                 format = fmt,

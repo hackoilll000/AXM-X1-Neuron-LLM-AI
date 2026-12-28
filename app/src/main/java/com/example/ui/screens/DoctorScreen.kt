@@ -203,12 +203,12 @@ fun DoctorScreen(
                         Text("HOST CLI COMMANDS (axm_core/scripts/build.sh)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
                     val cmds = listOf(
-                        "axm-ai train --data corpus_tech.txt --dim 128 --layers 4 --steps 300 --out out/tiny_axm.axmq --export-gguf out/tiny_axm.gguf",
-                        "axm-ai convert out/tiny_axm.gguf -o out/roundtrip.axmq --quant q4_0",
-                        "axm-ai inspect out/tiny_axm.axmq --json",
-                        "axm-ai run out/tiny_axm.axmq -p \"What is AXM-AI?\" --max-tokens 128",
-                        "axm-ai serve out/tiny_axm.axmq --port 8080",
-                        "axm-ai doctor --json",
+                        "axm-x1 test",
+                        "axm-x1 train --data corpus_tech.txt --dim 128 --layers 4 --steps 300 --out out/neuron.axmckpt --tok out/neuron.axmtok --export-gguf out/neuron.gguf",
+                        "axm-x1 convert out/neuron.gguf -o out/roundtrip.axmq --quant q4_0",
+                        "axm-x1 inspect out/neuron.axmq --json",
+                        "axm-x1 run out/neuron.axmq -p \"Hi\" --temp 0.0 --max-tokens 64",
+                        "axm-x1 doctor --json",
                     )
                     cmds.forEach { c ->
                         Text("$ $c", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

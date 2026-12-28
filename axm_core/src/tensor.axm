@@ -1,7 +1,10 @@
-// AXM-AI v1.0.0 — Zero-copy Arena Tensor & Quantization Kernels (AXM-LANG)
+// AXM-X1: Neuron — Zero-copy Arena Tensor, Shape Assertions, NaN Guards & Standardized RoPE (AXM-LANG)
 import "std/arena.axm"
 import "std/math.axm"
 import "std/buf.axm"
+
+pub const ROPE_SPLIT_HALF: i32 = 0
+pub const ROPE_INTERLEAVED: i32 = 1
 
 pub struct Tensor {
     shape: [i64; 4],
@@ -11,20 +14,39 @@ pub struct Tensor {
     data: *u8
 }
 
-pub fn tensor_alloc(a: *Arena, n_elems: i64, dtype: i32) -> Tensor {
-    let bytes: i64 = match dtype {
-        0 => n_elems * 4,
-        1 => n_elems * 2,
-        2 => ((n_elems + 31) / 32) * 18,
-        3 => ((n_elems + 31) / 32) * 34,
-        _ => n_elems * 4
+pub fn check_finite(buf: *f32, n: i32) -> i32 {
+    let mut i: i32 = 0
+    while i < n {
+        if is_nan_f32(buf[i]) != 0 || is_inf_f32(buf[i]) != 0 {
+            return -1
+        }
+        i = i + 1
     }
-    let ptr = arena_alloc_u8(a, bytes)
-    return Tensor { shape: [n_elems, 0, 0, 0], ndims: 1, dtype: dtype, bytes: bytes, data: ptr }
+    return 0
 }
 
 @fast
-pub fn rms_norm(x: *f32, w: *f32, out: *f32, n: i32, eps: f32) {
+pub fn matmul_checked(w: *f32, x: *f32, out: *f32, m: i32, k: i32, w_rows: i32, w_cols: i32) -> i32 {
+    if w_rows != m || w_cols != k {
+        return -1
+    }
+    let mut r: i32 = 0
+    while r < m {
+        let mut acc: f32 = 0.0
+        let base: i32 = r * k
+        let mut c: i32 = 0
+        while c < k {
+            acc = acc + w[base + c] * x[c]
+            c = c + 1
+        }
+        out[r] = acc
+        r = r + 1
+    }
+    return 0
+}
+
+@fast
+pub fn rms_norm(x: *f32, w: *f32, out: *f32, n: i32, eps: f32) -> i32 {
     let mut ss: f32 = 0.0
     let mut i: i32 = 0
     while i < n {
@@ -37,6 +59,34 @@ pub fn rms_norm(x: *f32, w: *f32, out: *f32, n: i32, eps: f32) {
         out[i] = x[i] * inv * w[i]
         i = i + 1
     }
+    return check_finite(out, n)
+}
+
+@fast
+pub fn softmax_stable(x: *f32, n: i32) -> i32 {
+    if n <= 0 { return 0 }
+    let mut max_v: f32 = x[0]
+    let mut i: i32 = 1
+    while i < n {
+        if x[i] > max_v { max_v = x[i] }
+        i = i + 1
+    }
+    let mut sum: f32 = 0.0
+    i = 0
+    while i < n {
+        let e: f32 = exp_f32(x[i] - max_v)
+        x[i] = e
+        sum = sum + e
+        i = i + 1
+    }
+    if sum <= 0.0 || is_nan_f32(sum) != 0 { return -1 }
+    let inv: f32 = 1.0 / sum
+    i = 0
+    while i < n {
+        x[i] = x[i] * inv
+        i = i + 1
+    }
+    return check_finite(x, n)
 }
 
 @fast
@@ -46,6 +96,22 @@ pub fn swiglu(gate: *f32, up: *f32, out: *f32, n: i32) {
         let g: f32 = gate[i]
         let s: f32 = g / (1.0 + exp_f32(-g))
         out[i] = s * up[i]
+        i = i + 1
+    }
+}
+
+pub fn rope_apply_unified(v: *f32, cos_t: *f32, sin_t: *f32, head_dim: i32, layout: i32) {
+    let half: i32 = head_dim / 2
+    let mut i: i32 = 0
+    while i < half {
+        let c: f32 = cos_t[i]
+        let s: f32 = sin_t[i]
+        let i0: i32 = if layout == ROPE_INTERLEAVED { 2 * i } else { i }
+        let i1: i32 = if layout == ROPE_INTERLEAVED { 2 * i + 1 } else { i + half }
+        let v0: f32 = v[i0]
+        let v1: f32 = v[i1]
+        v[i0] = v0 * c - v1 * s
+        v[i1] = v0 * s + v1 * c
         i = i + 1
     }
 }

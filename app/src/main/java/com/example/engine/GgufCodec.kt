@@ -9,8 +9,7 @@ import kotlin.math.sqrt
 
 /**
  * Full GGUF v3 binary Reader & Writer implemented in pure Kotlin with zero external libraries.
- * Supports all GGUF metadata value types (UINT8..UINT64, INT8..INT64, FLOAT32/64, BOOL, STRING, ARRAY),
- * 32-byte alignment, and tensor types F32, F16, Q8_0, and Q4_0.
+ * Persists RopeLayout metadata (`$arch.rope.layout`) and exact special token IDs.
  */
 object GgufCodec {
     private const val GGUF_MAGIC = 0x46554747 // "GGUF" little-endian
@@ -33,7 +32,6 @@ object GgufCodec {
 
     fun encode(model: AxmModel): ByteArray {
         val out = ByteArrayOutputStream()
-        fun u8(v: Int) = out.write(v and 0xFF)
         fun u32(v: Int) = out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array())
         fun u64(v: Long) = out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array())
         fun f32(v: Float) = out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putFloat(v).array())
@@ -57,7 +55,7 @@ object GgufCodec {
         val c = model.config
         val arch = c.architecture
         val mergeStrings = model.vocab.merges.map { "${it.first} ${it.second}" }
-        val kvCount = 17L
+        val kvCount = 21L
 
         // Header
         u32(GGUF_MAGIC)
@@ -65,7 +63,7 @@ object GgufCodec {
         u64(model.tensors.size.toLong())
         u64(kvCount)
 
-        // Standard Llama/GGUF metadata KV pairs
+        // Standard Llama/GGUF metadata KV pairs + RoPE layout & special token IDs
         kvStr("general.architecture", arch)
         kvStr("general.name", c.name)
         kvU32("general.file_type", c.quantType.ggufTypeId)
@@ -77,9 +75,13 @@ object GgufCodec {
         kvU32("$arch.attention.head_count", c.nHeads)
         kvU32("$arch.attention.head_count_kv", c.nKvHeads)
         kvF32("$arch.rope.freq_base", c.ropeTheta)
+        kvStr("$arch.rope.layout", c.ropeLayout.label)
         kvF32("$arch.attention.layer_norm_rms_epsilon", c.normEps)
+        kvU32("tokenizer.ggml.padding_token_id", model.vocab.padId)
         kvU32("tokenizer.ggml.bos_token_id", model.vocab.bosId)
         kvU32("tokenizer.ggml.eos_token_id", model.vocab.eosId)
+        kvU32("tokenizer.axm.user_token_id", model.vocab.userId)
+        kvU32("tokenizer.axm.assistant_token_id", model.vocab.assistantId)
         kvStrArray("tokenizer.ggml.tokens", model.vocab.tokens)
         kvF32Array("tokenizer.ggml.scores", model.vocab.scores)
         kvStrArray("tokenizer.ggml.merges", mergeStrings)
@@ -94,14 +96,12 @@ object GgufCodec {
             offsets[i] = running
             str(t.name)
             u32(t.shape.size)
-            // GGUF stores dims reversed (ne[0] = innermost)
             for (d in t.shape.reversed()) u64(d.toLong())
             u32(t.dtype.ggufTypeId)
             u64(offsets[i])
             running += t.rawBytes.size.toLong()
         }
 
-        // Align to 32 bytes before tensor data blob
         val headerPad = (ALIGNMENT - (out.size() % ALIGNMENT)) % ALIGNMENT
         if (headerPad > 0) out.write(ByteArray(headerPad))
         val dataStart = out.size()
@@ -200,9 +200,10 @@ object GgufCodec {
         }
 
         val arch = (kv["general.architecture"] as? String) ?: "llama"
-        val name = (kv["general.name"] as? String) ?: "gguf-model"
+        val name = (kv["general.name"] as? String) ?: "axm-x1-gguf"
         val qId = (kv["general.file_type"] as? Number)?.toInt() ?: 0
         val quantType = runCatching { DType.fromGgufTypeId(qId) }.getOrDefault(DType.F32)
+        val ropeLayout = RopeLayout.fromLabel(kv["$arch.rope.layout"] as? String)
 
         @Suppress("UNCHECKED_CAST")
         val tokens = (kv["tokenizer.ggml.tokens"] as? List<String>) ?: emptyList()
@@ -225,6 +226,7 @@ object GgufCodec {
             nKvHeads = (kv["$arch.attention.head_count_kv"] as? Number)?.toInt() ?: 4,
             maxSeqLen = (kv["$arch.context_length"] as? Number)?.toInt() ?: 64,
             ropeTheta = (kv["$arch.rope.freq_base"] as? Number)?.toFloat() ?: 10000f,
+            ropeLayout = ropeLayout,
             normEps = (kv["$arch.attention.layer_norm_rms_epsilon"] as? Number)?.toFloat() ?: 1e-5f,
             quantType = quantType,
         )
@@ -238,8 +240,11 @@ object GgufCodec {
                 tokens = tokens,
                 scores = scores,
                 merges = merges,
-                bosId = (kv["tokenizer.ggml.bos_token_id"] as? Number)?.toInt() ?: 1,
-                eosId = (kv["tokenizer.ggml.eos_token_id"] as? Number)?.toInt() ?: 2,
+                padId = (kv["tokenizer.ggml.padding_token_id"] as? Number)?.toInt() ?: BpeTokenizer.PAD_ID,
+                bosId = (kv["tokenizer.ggml.bos_token_id"] as? Number)?.toInt() ?: BpeTokenizer.BOS_ID,
+                eosId = (kv["tokenizer.ggml.eos_token_id"] as? Number)?.toInt() ?: BpeTokenizer.EOS_ID,
+                userId = (kv["tokenizer.axm.user_token_id"] as? Number)?.toInt() ?: BpeTokenizer.USER_ID,
+                assistantId = (kv["tokenizer.axm.assistant_token_id"] as? Number)?.toInt() ?: BpeTokenizer.ASSISTANT_ID,
             ),
             tensors = tensors,
             sourceFormat = "GGUF v3",

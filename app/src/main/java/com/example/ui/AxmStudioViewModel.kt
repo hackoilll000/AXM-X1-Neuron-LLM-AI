@@ -125,20 +125,20 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 runCatching { repo.loadModelFile(existing.first().path) }
                     .onSuccess { m -> attachModel(m, "Loaded ${existing.first().fileName}") }
             } else {
-                // Train a fast real starter model on device from the bundled 54 KB corpus so chat works immediately offline!
+                // Train a fast real starter model on device with row-aligned dim=64 for Q8_0/Q4_0
                 val starterCfg = TrainConfig(
-                    modelName = "axm-starter",
-                    dim = 48,
-                    hiddenDim = 96,
+                    modelName = "axm-x1-starter",
+                    dim = 64,
+                    hiddenDim = 128,
                     nLayers = 2,
                     nHeads = 4,
                     nKvHeads = 4,
-                    seqLen = 28,
+                    seqLen = 32,
                     vocabTarget = 296,
-                    steps = 60,
-                    learningRate = 1.2e-2f,
+                    steps = 80,
+                    learningRate = 1.0e-2f,
                     exportQuant = DType.Q8_0,
-                    logEvery = 15,
+                    logEvery = 20,
                 )
                 val res = repo.trainQuickStarter(
                     corpus = corpus,
@@ -148,16 +148,18 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
                     },
                     isCancelled = { false },
                 )
-                repo.saveModelBytes("axm-starter-q8_0.axmq", res.axmqBytes)
-                repo.saveModelBytes("axm-starter-q8_0.gguf", res.ggufBytes)
+                repo.saveModelBytes("axm-x1-starter-q8_0.axmq", res.axmqBytes)
+                repo.saveModelBytes("axm-x1-starter-q8_0.axmckpt", res.axmqBytes)
+                repo.saveModelBytes("axm-x1-starter.axmtok", res.axmtokBytes)
+                repo.saveModelBytes("axm-x1-starter-q8_0.gguf", res.ggufBytes)
                 val refreshed = withContext(Dispatchers.IO) { repo.listSavedModels() }
                 _state.update {
                     it.copy(
                         savedModels = refreshed,
-                        lastExportFiles = "axm-starter-q8_0.axmq" to "axm-starter-q8_0.gguf",
+                        lastExportFiles = "axm-x1-starter-q8_0.axmq" to "axm-x1-starter-q8_0.gguf",
                     )
                 }
-                attachModel(res.model, "Ready — trained real 60-step starter offline (loss ${"%.2f".format(res.initialLoss)} -> ${"%.2f".format(res.finalLoss)})")
+                attachModel(res.model, "Ready — trained AXM-X1 starter offline (loss ${"%.2f".format(res.initialLoss)} -> ${"%.2f".format(res.finalLoss)})")
             }
 
             _state.update { it.copy(isBootstrapping = false) }
@@ -165,6 +167,8 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun attachModel(model: AxmModel, banner: String) {
+        genJob?.cancel()
+        engine?.release()
         engine = InferenceEngine(model)
         _state.update {
             it.copy(
@@ -173,6 +177,14 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 errorBanner = null,
             )
         }
+    }
+
+    override fun onCleared() {
+        genJob?.cancel()
+        cancelTrainFlag.set(true)
+        engine?.release()
+        engine = null
+        super.onCleared()
     }
 
     fun selectTab(tab: StudioTab) = _state.update { it.copy(activeTab = tab) }
@@ -318,7 +330,7 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 val corpus = withContext(Dispatchers.IO) { repo.loadBundledCorpus() }
                 val tag = "d${s.trainDim}-l${s.trainLayers}-${s.trainQuant.label.lowercase()}"
                 val cfg = TrainConfig(
-                    modelName = "axm-$tag",
+                    modelName = "axm-x1-$tag",
                     dim = s.trainDim,
                     hiddenDim = s.trainDim * 2,
                     nLayers = s.trainLayers,
@@ -339,9 +351,11 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
                     },
                     isCancelled = { cancelTrainFlag.get() },
                 )
-                val axmqName = "axm-$tag.axmq"
-                val ggufName = "axm-$tag.gguf"
+                val axmqName = "axm-x1-$tag.axmq"
+                val ggufName = "axm-x1-$tag.gguf"
                 repo.saveModelBytes(axmqName, res.axmqBytes)
+                repo.saveModelBytes("axm-x1-$tag.axmckpt", res.axmqBytes)
+                repo.saveModelBytes("axm-x1-$tag.axmtok", res.axmtokBytes)
                 repo.saveModelBytes(ggufName, res.ggufBytes)
                 val refreshed = withContext(Dispatchers.IO) { repo.listSavedModels() }
                 _state.update {

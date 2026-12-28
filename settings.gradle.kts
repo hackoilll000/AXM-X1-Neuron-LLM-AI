@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AXM-AI"
+rootProject.name = "AXM-X1-Neuron"
 
 include(":app")

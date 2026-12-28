@@ -1,6 +1,6 @@
 {
-  "name": "AXM-AI",
-  "description": "100% offline zero-dependency Transformer engine, .axmq & GGUF v3 codec, BPE tokenizer, on-device trainer, and streaming chat studio.",
+  "name": "AXM-X1: Neuron",
+  "description": "AXM-X1: Neuron — 100% offline zero-dependency Transformer engine, .axmq/.axmckpt & GGUF v3 codecs, .axmtok BPE tokenizer, on-device AdamW trainer, and streaming chat studio.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

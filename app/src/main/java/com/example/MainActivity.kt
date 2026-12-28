@@ -136,7 +136,7 @@ private fun AxmStudioApp(vm: AxmStudioViewModel = viewModel()) {
                     ) {
                         Column {
                             Text(
-                                text = "AXM-AI",
+                                text = "AXM-X1: Neuron",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onBackground,

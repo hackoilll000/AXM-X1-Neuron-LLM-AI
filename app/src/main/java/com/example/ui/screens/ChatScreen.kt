@@ -332,7 +332,7 @@ private fun EmptyChatHero(
                             )
                         }
                         Text(
-                            text = "Offline Transformer Studio",
+                            text = "AXM-X1: Neuron Studio",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
@@ -447,7 +447,7 @@ private fun ChatBubble(msg: ChatMessage) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = if (msg.isUser) "YOU · SECRET<STR>" else "AXM-AI · OFFLINE",
+                        text = if (msg.isUser) "YOU · SECRET<STR>" else "AXM-X1 · OFFLINE",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (msg.isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
                         fontWeight = FontWeight.Bold,

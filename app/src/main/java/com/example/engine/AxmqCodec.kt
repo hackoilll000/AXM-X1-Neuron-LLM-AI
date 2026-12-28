@@ -1,14 +1,15 @@
 package com.example.engine
 
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 
 /**
- * Transformer model configuration shared across .axmq v1 and .gguf v3 formats.
+ * Transformer model configuration shared across .axmq / .axmckpt and .gguf v3 formats.
  */
 data class ModelConfig(
-    val name: String = "axm-tiny",
+    val name: String = "axm-x1-nano",
     val architecture: String = "llama",
     val vocabSize: Int,
     val dim: Int,
@@ -18,6 +19,7 @@ data class ModelConfig(
     val nKvHeads: Int,
     val maxSeqLen: Int,
     val ropeTheta: Float = 10000f,
+    val ropeLayout: RopeLayout = RopeLayout.SPLIT_HALF,
     val normEps: Float = 1e-5f,
     val quantType: DType = DType.F32,
 ) {
@@ -26,15 +28,19 @@ data class ModelConfig(
 }
 
 /**
- * Embedded BPE vocabulary & merge table stored inside .axmq and .gguf.
+ * Embedded BPE vocabulary & merge table stored inside .axmq / .axmckpt / .axmtok / .gguf.
+ * Enforces exact special token IDs:
+ *   0=<|pad|>, 1=<|bos|>, 2=<|eos|>, 3=<|user|>, 4=<|assistant|>
  */
 data class BpeVocab(
     val tokens: List<String>,
     val scores: FloatArray,
     val merges: List<Pair<String, String>>,
-    val bosId: Int = 1,
-    val eosId: Int = 2,
-    val unkId: Int = 0,
+    val padId: Int = BpeTokenizer.PAD_ID,
+    val bosId: Int = BpeTokenizer.BOS_ID,
+    val eosId: Int = BpeTokenizer.EOS_ID,
+    val userId: Int = BpeTokenizer.USER_ID,
+    val assistantId: Int = BpeTokenizer.ASSISTANT_ID,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -42,9 +48,11 @@ data class BpeVocab(
         return tokens == other.tokens &&
             scores.contentEquals(other.scores) &&
             merges == other.merges &&
+            padId == other.padId &&
             bosId == other.bosId &&
             eosId == other.eosId &&
-            unkId == other.unkId
+            userId == other.userId &&
+            assistantId == other.assistantId
     }
 
     override fun hashCode(): Int {
@@ -84,7 +92,7 @@ data class AxmModel(
 
     fun requantize(target: DType): AxmModel {
         val converted = tensors.map { t ->
-            // Keep 1D RMSNorm weights in F32 for numerical stability, quantize 2D weight matrices
+            // Keep 1D RMSNorm weights in F32 for numerical stability; quantize 2D matrices
             val q = if (t.shape.size == 1 && target != DType.F16) DType.F32 else target
             t.requantize(q)
         }
@@ -96,38 +104,29 @@ data class AxmModel(
 }
 
 /**
- * Native AXMQ v1 binary codec:
+ * Native AXMQ / AXMCKPT binary codec (v2, backward-compatible with v1):
  *  - Magic "AXMQ" (4 bytes)
- *  - Version u32 (1)
- *  - Architecture header
- *  - Embedded BPE vocabulary & merge slab
+ *  - Version u32 (2)
+ *  - Architecture config header (including ropeLayout flag)
+ *  - Embedded BPE vocabulary & merge slab (including exact special IDs 0..4)
  *  - 64-byte aligned tensor directory & raw quantized tensor slab
  *  - Trailing 32-byte SHA-256 integrity checksum verified on every load
  */
 object AxmqCodec {
     private val MAGIC = byteArrayOf('A'.code.toByte(), 'X'.code.toByte(), 'M'.code.toByte(), 'Q'.code.toByte())
-    private const val VERSION = 1
+    private const val VERSION_V1 = 1
+    private const val VERSION_V2 = 2
     private const val ALIGNMENT = 64
 
     fun encode(model: AxmModel): ByteArray {
         val nameBytes = model.config.name.toByteArray(Charsets.UTF_8)
         val archBytes = model.config.architecture.toByteArray(Charsets.UTF_8)
 
-        // Compute payload with dynamic ByteArrayOutputStream
-        val body = java.io.ByteArrayOutputStream()
+        val body = ByteArrayOutputStream()
         fun writeBytes(b: ByteArray) = body.write(b)
-        fun writeInt(v: Int) {
-            val bb = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v)
-            body.write(bb.array())
-        }
-        fun writeLong(v: Long) {
-            val bb = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v)
-            body.write(bb.array())
-        }
-        fun writeFloat(v: Float) {
-            val bb = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putFloat(v)
-            body.write(bb.array())
-        }
+        fun writeInt(v: Int) = body.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array())
+        fun writeLong(v: Long) = body.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array())
+        fun writeFloat(v: Float) = body.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putFloat(v).array())
         fun writeStr(s: String) {
             val bytes = s.toByteArray(Charsets.UTF_8)
             writeInt(bytes.size)
@@ -140,7 +139,7 @@ object AxmqCodec {
 
         // Magic + version
         writeBytes(MAGIC)
-        writeInt(VERSION)
+        writeInt(VERSION_V2)
 
         // Architecture config
         writeInt(nameBytes.size); writeBytes(nameBytes)
@@ -153,14 +152,17 @@ object AxmqCodec {
         writeInt(model.config.nKvHeads)
         writeInt(model.config.maxSeqLen)
         writeFloat(model.config.ropeTheta)
+        writeInt(model.config.ropeLayout.id)
         writeFloat(model.config.normEps)
         writeInt(model.config.quantType.id)
 
         // Embedded BPE vocabulary slab
         writeInt(model.vocab.tokens.size)
+        writeInt(model.vocab.padId)
         writeInt(model.vocab.bosId)
         writeInt(model.vocab.eosId)
-        writeInt(model.vocab.unkId)
+        writeInt(model.vocab.userId)
+        writeInt(model.vocab.assistantId)
         for (i in model.vocab.tokens.indices) {
             writeStr(model.vocab.tokens[i])
             writeFloat(model.vocab.scores.getOrElse(i) { 0f })
@@ -219,7 +221,7 @@ object AxmqCodec {
         buf.get(magic)
         require(magic.contentEquals(MAGIC)) { "Invalid AXMQ magic header" }
         val version = buf.int
-        require(version == VERSION) { "Unsupported AXMQ version: $version" }
+        require(version == VERSION_V1 || version == VERSION_V2) { "Unsupported AXMQ version: $version" }
 
         fun readStr(): String {
             val len = buf.int
@@ -231,25 +233,54 @@ object AxmqCodec {
 
         val name = readStr()
         val arch = readStr()
+        val vocabSize = buf.int
+        val dim = buf.int
+        val hiddenDim = buf.int
+        val nLayers = buf.int
+        val nHeads = buf.int
+        val nKvHeads = buf.int
+        val maxSeqLen = buf.int
+        val ropeTheta = buf.float
+        val ropeLayout = if (version >= VERSION_V2) RopeLayout.fromId(buf.int) else RopeLayout.SPLIT_HALF
+        val normEps = buf.float
+        val quantType = DType.fromId(buf.int)
+
         val config = ModelConfig(
             name = name,
             architecture = arch,
-            vocabSize = buf.int,
-            dim = buf.int,
-            hiddenDim = buf.int,
-            nLayers = buf.int,
-            nHeads = buf.int,
-            nKvHeads = buf.int,
-            maxSeqLen = buf.int,
-            ropeTheta = buf.float,
-            normEps = buf.float,
-            quantType = DType.fromId(buf.int),
+            vocabSize = vocabSize,
+            dim = dim,
+            hiddenDim = hiddenDim,
+            nLayers = nLayers,
+            nHeads = nHeads,
+            nKvHeads = nKvHeads,
+            maxSeqLen = maxSeqLen,
+            ropeTheta = ropeTheta,
+            ropeLayout = ropeLayout,
+            normEps = normEps,
+            quantType = quantType,
         )
 
         val tokenCount = buf.int
-        val bosId = buf.int
-        val eosId = buf.int
-        val unkId = buf.int
+        val padId: Int
+        val bosId: Int
+        val eosId: Int
+        val userId: Int
+        val assistantId: Int
+        if (version >= VERSION_V2) {
+            padId = buf.int
+            bosId = buf.int
+            eosId = buf.int
+            userId = buf.int
+            assistantId = buf.int
+        } else {
+            bosId = buf.int
+            eosId = buf.int
+            padId = buf.int
+            userId = BpeTokenizer.USER_ID
+            assistantId = BpeTokenizer.ASSISTANT_ID
+        }
+
         val tokens = ArrayList<String>(tokenCount)
         val scores = FloatArray(tokenCount)
         for (i in 0 until tokenCount) {
@@ -292,9 +323,9 @@ object AxmqCodec {
 
         return AxmModel(
             config = config,
-            vocab = BpeVocab(tokens, scores, merges, bosId, eosId, unkId),
+            vocab = BpeVocab(tokens, scores, merges, padId, bosId, eosId, userId, assistantId),
             tensors = tensors,
-            sourceFormat = "AXMQ v1",
+            sourceFormat = "AXMQ v$version",
             sha256Hex = actualHash.toHex(),
             fileSizeBytes = bytes.size.toLong(),
         )

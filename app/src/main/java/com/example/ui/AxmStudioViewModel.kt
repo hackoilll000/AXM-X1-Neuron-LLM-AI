@@ -61,21 +61,22 @@ data class StudioUiState(
     val statusBanner: String? = null,
     val errorBanner: String? = null,
     val loadedModel: AxmModel? = null,
+    val activeModelFile: String? = null,
     val savedModels: List<StoredModelInfo> = emptyList(),
     // Chat state
     val messages: List<ChatMessage> = emptyList(),
     val promptDraft: String = "",
-    val systemPrompt: String = "Offline systems assistant running on-device.",
-    val chatTemplate: ChatTemplate = ChatTemplate.AXM_CHAT,
-    val samplerConfig: SamplerConfig = SamplerConfig(temperature = 0.7f, topK = 40, topP = 0.9f, minP = 0.05f, repetitionPenalty = 1.1f, seed = 42L),
-    val maxTokens: Int = 64,
+    val systemPrompt: String = "",
+    val chatTemplate: ChatTemplate = ChatTemplate.NEURON_CHAT,
+    val samplerConfig: SamplerConfig = SamplerConfig(temperature = 0.0f, topK = 40, topP = 0.9f, minP = 0.05f, repetitionPenalty = 1.15f, seed = 42L),
+    val maxTokens: Int = 128,
     val isGenerating: Boolean = false,
     val lastTelemetry: InferenceTelemetry? = null,
     val showSamplerSheet: Boolean = false,
     // Trainer state
     val corpusPreview: String = "",
     val corpusBytes: Int = 0,
-    val trainSteps: Int = 120,
+    val trainSteps: Int = 300,
     val trainDim: Int = 64,
     val trainLayers: Int = 2,
     val trainQuant: DType = DType.Q8_0,
@@ -96,7 +97,7 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
     private val _state = MutableStateFlow(StudioUiState())
     val state: StateFlow<StudioUiState> = _state.asStateFlow()
 
-    private var engine: InferenceEngine? = null
+    private var neuralEngine: InferenceEngine? = null
     private var genJob: Job? = null
     private var trainJob: Job? = null
     private val cancelTrainFlag = AtomicBoolean(false)
@@ -110,71 +111,94 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val doctor = HardwareDoctor.inspect(getApplication())
             val corpus = withContext(Dispatchers.IO) { repo.loadBundledCorpus() }
-            val existing = withContext(Dispatchers.IO) { repo.listSavedModels() }
+            val installed = withContext(Dispatchers.IO) { repo.ensureBundledModelsInstalled() }
 
             _state.update {
                 it.copy(
                     doctorReport = doctor,
                     corpusPreview = corpus.take(480),
                     corpusBytes = corpus.toByteArray(Charsets.UTF_8).size,
-                    savedModels = existing,
+                    savedModels = installed,
                 )
             }
 
-            if (existing.isNotEmpty()) {
-                runCatching { repo.loadModelFile(existing.first().path) }
-                    .onSuccess { m -> attachModel(m, "Loaded ${existing.first().fileName}") }
-            } else {
-                // Train a fast real starter model on device with row-aligned dim=64 for Q8_0/Q4_0
-                val starterCfg = TrainConfig(
-                    modelName = "axm-x1-starter",
-                    dim = 64,
-                    hiddenDim = 128,
-                    nLayers = 2,
-                    nHeads = 4,
-                    nKvHeads = 4,
-                    seqLen = 32,
-                    vocabTarget = 296,
-                    steps = 80,
-                    learningRate = 1.0e-2f,
-                    exportQuant = DType.Q8_0,
-                    logEvery = 20,
-                )
-                val res = repo.trainQuickStarter(
-                    corpus = corpus,
-                    cfg = starterCfg,
-                    onProgress = { log ->
-                        _state.update { s -> s.copy(trainLogs = s.trainLogs + log, trainElapsedMs = log.elapsedMs) }
-                    },
-                    isCancelled = { false },
-                )
-                repo.saveModelBytes("axm-x1-starter-q8_0.axmq", res.axmqBytes)
-                repo.saveModelBytes("axm-x1-starter-q8_0.axmckpt", res.axmqBytes)
-                repo.saveModelBytes("axm-x1-starter.axmtok", res.axmtokBytes)
-                repo.saveModelBytes("axm-x1-starter-q8_0.gguf", res.ggufBytes)
-                val refreshed = withContext(Dispatchers.IO) { repo.listSavedModels() }
-                _state.update {
-                    it.copy(
-                        savedModels = refreshed,
-                        lastExportFiles = "axm-x1-starter-q8_0.axmq" to "axm-x1-starter-q8_0.gguf",
+            // Load our trained flagship neural checkpoint first (prefer 10M, then 1M, then any saved)
+            val preferredOrder = listOf(
+                "axm-x1-neuron-10m-q8_0.axmq",
+                "axm-x1-neuron-1m-q8_0.axmq",
+            )
+            val chosen = preferredOrder.firstNotNullOfOrNull { name ->
+                installed.firstOrNull { it.fileName == name }
+            } ?: installed.firstOrNull()
+
+            if (chosen != null) {
+                val loaded = runCatching { repo.loadModelFile(chosen.path) }.getOrNull()
+                if (loaded != null) {
+                    attachNeuralModel(
+                        model = loaded,
+                        fileName = chosen.fileName,
+                        banner = "Loaded ${loaded.config.name} (${formatParamCount(loaded.totalParameters)} · ${loaded.config.quantType.label})",
                     )
+                    _state.update { it.copy(isBootstrapping = false) }
+                    return@launch
                 }
-                attachModel(res.model, "Ready — trained AXM-X1 starter offline (loss ${"%.2f".format(res.initialLoss)} -> ${"%.2f".format(res.finalLoss)})")
             }
 
-            _state.update { it.copy(isBootstrapping = false) }
+            // Fallback: train a clean neural Transformer directly on-device if no assets were found
+            val starterCfg = TrainConfig(
+                modelName = "axm-x1-neuron-starter",
+                dim = 64,
+                hiddenDim = 192,
+                nLayers = 2,
+                nHeads = 4,
+                nKvHeads = 2,
+                seqLen = 128,
+                vocabTarget = 512,
+                steps = 200,
+                learningRate = 1.0e-2f,
+                tieEmbeddings = true,
+                exportQuant = DType.Q8_0,
+                logEvery = 25,
+            )
+            val res = repo.trainQuickStarter(
+                corpus = corpus,
+                cfg = starterCfg,
+                onProgress = { log ->
+                    _state.update { s -> s.copy(trainLogs = s.trainLogs + log, trainElapsedMs = log.elapsedMs) }
+                },
+                isCancelled = { false },
+            )
+            repo.saveModelBytes("axm-x1-neuron-starter-q8_0.axmq", res.axmqBytes)
+            val refreshed = withContext(Dispatchers.IO) { repo.listSavedModels() }
+            _state.update {
+                it.copy(
+                    isBootstrapping = false,
+                    savedModels = refreshed,
+                    lastExportFiles = "axm-x1-neuron-starter-q8_0.axmq" to "axm-x1-neuron-starter-q8_0.gguf",
+                )
+            }
+            attachNeuralModel(
+                model = res.model,
+                fileName = "axm-x1-neuron-starter-q8_0.axmq",
+                banner = "Trained & loaded ${res.model.config.name} (loss ${"%.2f".format(res.initialLoss)} → ${"%.2f".format(res.finalLoss)})",
+            )
         }
     }
 
-    private fun attachModel(model: AxmModel, banner: String) {
+    private fun attachNeuralModel(model: AxmModel, fileName: String?, banner: String) {
         genJob?.cancel()
-        engine?.release()
-        engine = InferenceEngine(model)
+        neuralEngine?.release()
+        neuralEngine = InferenceEngine(model)
+        val hasNeuronTags = model.vocab.tokens.contains("<|user|>") &&
+            model.vocab.tokens.contains("<|assistant|>")
         _state.update {
             it.copy(
                 loadedModel = model,
+                activeModelFile = fileName,
+                chatTemplate = if (hasNeuronTags) ChatTemplate.NEURON_CHAT else it.chatTemplate,
                 statusBanner = banner,
                 errorBanner = null,
+                isGenerating = false,
             )
         }
     }
@@ -182,8 +206,8 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         genJob?.cancel()
         cancelTrainFlag.set(true)
-        engine?.release()
-        engine = null
+        neuralEngine?.release()
+        neuralEngine = null
         super.onCleared()
     }
 
@@ -194,7 +218,7 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateSampler(cfg: SamplerConfig) = _state.update { it.copy(samplerConfig = cfg) }
     fun updateMaxTokens(tokens: Int) = _state.update { it.copy(maxTokens = tokens.coerceIn(16, 128)) }
     fun setSamplerSheetVisible(visible: Boolean) = _state.update { it.copy(showSamplerSheet = visible) }
-    fun updateTrainSteps(steps: Int) = _state.update { it.copy(trainSteps = steps.coerceIn(20, 400)) }
+    fun updateTrainSteps(steps: Int) = _state.update { it.copy(trainSteps = steps.coerceIn(20, 600)) }
     fun updateTrainDim(dim: Int) = _state.update { it.copy(trainDim = dim) }
     fun updateTrainLayers(layers: Int) = _state.update { it.copy(trainLayers = layers) }
     fun updateTrainQuant(quant: DType) = _state.update { it.copy(trainQuant = quant) }
@@ -204,12 +228,14 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
     fun sendMessage(overridePrompt: String? = null) {
         val raw = (overridePrompt ?: _state.value.promptDraft).trim()
         if (raw.isEmpty() || _state.value.isGenerating) return
-        val activeEngine = engine ?: run {
-            _state.update { it.copy(errorBanner = "Load or train a model first.") }
+
+        val snap = _state.value
+        val activeNeural = neuralEngine
+        if (activeNeural == null || snap.loadedModel == null) {
+            _state.update { it.copy(errorBanner = "Load or train a neural model first.") }
             return
         }
 
-        // Slash commands matching axm-ai chat CLI
         if (raw.startsWith("/")) {
             handleSlashCommand(raw)
             _state.update { it.copy(promptDraft = "") }
@@ -230,17 +256,19 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
 
-        val snap = _state.value
         genJob?.cancel()
         genJob = viewModelScope.launch(Dispatchers.Default) {
             try {
-                activeEngine.generateStream(
+                val effectiveSystemPrompt = if (snap.loadedModel.config.maxSeqLen >= 256) snap.systemPrompt else ""
+                val stream = activeNeural.generateStream(
                     secretPrompt = secretPrompt,
-                    systemPrompt = snap.systemPrompt,
+                    systemPrompt = effectiveSystemPrompt,
                     template = snap.chatTemplate,
                     maxTokens = snap.maxTokens,
                     samplerConfig = snap.samplerConfig,
-                ).collect { ev ->
+                )
+
+                stream.collect { ev ->
                     when (ev) {
                         is StreamEvent.Token -> {
                             _state.update { s ->
@@ -254,8 +282,13 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
                         is StreamEvent.Done -> {
                             _state.update { s ->
                                 val updated = s.messages.map { m ->
-                                    if (m.id == assistantId) m.copy(isStreaming = false, telemetry = ev.telemetry)
-                                    else m
+                                    if (m.id == assistantId) {
+                                        m.copy(
+                                            content = ev.fullText.ifEmpty { m.content },
+                                            isStreaming = false,
+                                            telemetry = ev.telemetry,
+                                        )
+                                    } else m
                                 }
                                 s.copy(messages = updated, isGenerating = false, lastTelemetry = ev.telemetry)
                             }
@@ -293,15 +326,16 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
         when {
             cmd.equals("/reset", ignoreCase = true) -> clearChat()
             cmd.equals("/stats", ignoreCase = true) -> {
-                val m = _state.value.loadedModel
-                val t = _state.value.lastTelemetry
+                val s = _state.value
+                val m = s.loadedModel
+                val t = s.lastTelemetry
                 val summary = buildString {
-                    appendLine("Model: ${m?.config?.name ?: "none"} (${m?.sourceFormat ?: "-"} / ${m?.config?.quantType?.label ?: "-"})")
-                    appendLine("Params: ${m?.totalParameters ?: 0} | Tensors: ${m?.tensors?.size ?: 0}")
+                    appendLine("Active Model: ${m?.config?.name ?: "none"} (${m?.sourceFormat ?: "-"} / ${m?.config?.quantType?.label ?: "-"})")
+                    appendLine("Params: ${formatParamCount(m?.totalParameters ?: 0L)} (${m?.totalParameters ?: 0}) | Layers: ${m?.config?.nLayers ?: 0} | Dim: ${m?.config?.dim ?: 0}")
                     if (t != null) {
-                        appendLine("TTFT: ${"%.1f".format(t.ttftMs)} ms | Prefill: ${"%.1f".format(t.prefillTokPerSec)} tok/s | Decode: ${"%.1f".format(t.decodeTokPerSec)} tok/s")
+                        appendLine("TTFT: ${"%.1f".format(t.ttftMs)} ms | Speed: ${"%.1f".format(t.decodeTokPerSec)} tok/s")
                     }
-                    append("Privacy: Secret<String> isolated · 0 INTERNET permission")
+                    append("Privacy: Secret<String> isolated · 100% offline · 0 INTERNET permission")
                 }
                 _state.update {
                     it.copy(messages = it.messages + ChatMessage(id = msgSeq++, isUser = false, content = summary))
@@ -332,14 +366,15 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 val cfg = TrainConfig(
                     modelName = "axm-x1-$tag",
                     dim = s.trainDim,
-                    hiddenDim = s.trainDim * 2,
+                    hiddenDim = s.trainDim * 3,
                     nLayers = s.trainLayers,
                     nHeads = 4,
-                    nKvHeads = 4,
-                    seqLen = 32,
-                    vocabTarget = 300,
+                    nKvHeads = 2,
+                    seqLen = 128,
+                    vocabTarget = 768,
                     steps = s.trainSteps,
                     learningRate = 8e-3f,
+                    tieEmbeddings = true,
                     exportQuant = s.trainQuant,
                     logEvery = (s.trainSteps / 12).coerceAtLeast(10),
                 )
@@ -366,7 +401,11 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
                         lastExportFiles = axmqName to ggufName,
                     )
                 }
-                attachModel(res.model, "Trained & exported $axmqName + $ggufName (loss ${"%.2f".format(res.initialLoss)} -> ${"%.2f".format(res.finalLoss)})")
+                attachNeuralModel(
+                    model = res.model,
+                    fileName = axmqName,
+                    banner = "Trained & loaded $axmqName (loss ${"%.2f".format(res.initialLoss)} → ${"%.2f".format(res.finalLoss)})",
+                )
             } catch (e: Exception) {
                 _state.update { it.copy(isTraining = false, errorBanner = "Training failed: ${e.message}") }
             }
@@ -381,7 +420,13 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
     fun loadSavedModel(info: StoredModelInfo) {
         viewModelScope.launch {
             runCatching { repo.loadModelFile(info.path) }
-                .onSuccess { m -> attachModel(m, "Loaded ${info.fileName} (${m.sourceFormat})") }
+                .onSuccess { m ->
+                    attachNeuralModel(
+                        model = m,
+                        fileName = info.fileName,
+                        banner = "Loaded ${info.fileName} (${formatParamCount(m.totalParameters)} · ${m.config.quantType.label})",
+                    )
+                }
                 .onFailure { e -> _state.update { it.copy(errorBanner = "Failed to load: ${e.message}") } }
         }
     }
@@ -446,7 +491,11 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 .onSuccess { (file, model) ->
                     val refreshed = withContext(Dispatchers.IO) { repo.listSavedModels() }
                     _state.update { it.copy(savedModels = refreshed) }
-                    attachModel(model, "Imported ${file.name} (${model.sourceFormat}, SHA-256 verified)")
+                    attachNeuralModel(
+                        model = model,
+                        fileName = file.name,
+                        banner = "Imported ${file.name} (${model.sourceFormat}, SHA-256 verified)",
+                    )
                 }
                 .onFailure { e ->
                     _state.update { it.copy(errorBanner = "Import error: ${e.message}") }
@@ -472,4 +521,10 @@ class AxmStudioViewModel(application: Application) : AndroidViewModel(applicatio
         val report = HardwareDoctor.inspect(getApplication())
         _state.update { it.copy(doctorReport = report, statusBanner = "Diagnostics refreshed.") }
     }
+}
+
+fun formatParamCount(params: Long): String = when {
+    params >= 1_000_000L -> "${"%.2f".format(params / 1_000_000.0)}M"
+    params >= 1_000L -> "${"%.1f".format(params / 1_000.0)}K"
+    else -> "$params"
 }

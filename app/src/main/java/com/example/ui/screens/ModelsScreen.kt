@@ -73,7 +73,7 @@ fun ModelsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Models & Codec", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    text = "Inspect .axmq v1 (SHA-256) & .gguf v3 binaries, round-trip convert, and verify tensor parity.",
+                    text = "Only real from-scratch trained neural Transformer checkpoints (.axmq / .gguf v3) — zero templates, zero cloud.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -127,7 +127,80 @@ fun ModelsScreen(
             }
         }
 
-        // Active Model Inspector
+        // Local Saved Neural Models (GGUF / AXMQ / AXMCKPT)
+        item {
+            Text(
+                text = "TRAINED NEURAL MODELS (${state.savedModels.size})",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        items(state.savedModels, key = { it.path }) { info ->
+            val isActive = state.activeModelFile == info.fileName
+            val sizeLabel = if (info.sizeBytes >= 1024L * 1024L) {
+                "${"%.2f".format(info.sizeBytes / (1024f * 1024f))} MB"
+            } else {
+                "${"%.1f".format(info.sizeBytes / 1024f)} KB"
+            }
+            Surface(
+                color = if (isActive) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isActive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(info.fileName, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            if (isActive) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = "ACTIVE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "${info.format} · $sizeLabel · sha256:${info.sha256Short}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!isActive) {
+                        TextButton(onClick = { onLoadSaved(info) }) {
+                            Text("Load", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    IconButton(onClick = { onDeleteSaved(info) }) {
+                        Icon(
+                            Icons.Filled.DeleteOutline,
+                            contentDescription = "Delete ${info.fileName}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Active Neural Weight Inspector
         state.loadedModel?.let { model ->
             item {
                 InspectorCard(model = model, jsonMode = state.inspectJsonMode, onToggleJson = onToggleJson)
@@ -233,50 +306,6 @@ fun ModelsScreen(
                 }
             }
         }
-
-        // Local Saved Models
-        item {
-            Text(
-                text = "ON-DEVICE MODEL STORE (${state.savedModels.size})",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        items(state.savedModels, key = { it.path }) { info ->
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(info.fileName, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        Text(
-                            text = "${info.format} · ${"%.1f".format(info.sizeBytes / 1024f)} KB · sha256:${info.sha256Short}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { onLoadSaved(info) }) {
-                        Text("Load", color = MaterialTheme.colorScheme.primary)
-                    }
-                    IconButton(onClick = { onDeleteSaved(info) }) {
-                        Icon(
-                            Icons.Filled.DeleteOutline,
-                            contentDescription = "Delete ${info.fileName}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -297,7 +326,7 @@ private fun InspectorCard(model: AxmModel, jsonMode: Boolean, onToggleJson: () -
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Filled.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
-                    Text("ACTIVE MODEL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+                    Text("NEURAL CHECKPOINT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                 }
                 TextButton(onClick = onToggleJson) {
                     Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp))

@@ -68,6 +68,7 @@ import com.example.engine.InferenceTelemetry
 import com.example.engine.SamplerConfig
 import com.example.ui.ChatMessage
 import com.example.ui.StudioUiState
+import com.example.ui.formatParamCount
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -288,7 +289,7 @@ private fun EmptyChatHero(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     AsyncImage(
                         model = R.drawable.img_axm_hero_banner,
-                        contentDescription = "AXM-AI neural architecture banner",
+                        contentDescription = "AXM-X1: Neuron architecture banner",
                         placeholder = previewPainter,
                         error = previewPainter,
                         contentScale = ContentScale.Crop,
@@ -339,9 +340,9 @@ private fun EmptyChatHero(
                         val m = state.loadedModel
                         Text(
                             text = if (m != null) {
-                                "${m.config.name} · ${m.sourceFormat} (${m.config.quantType.label}) · ${m.totalParameters} params"
+                                "${m.config.name} · ${formatParamCount(m.totalParameters)} params · ${m.config.nLayers}L · ${m.config.quantType.label}"
                             } else {
-                                "Initializing on-device starter model..."
+                                "Loading neural weights…"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -359,11 +360,12 @@ private fun EmptyChatHero(
             )
             Spacer(Modifier.height(8.dp))
             val suggestions = listOf(
-                "What is AXM-AI?",
-                "How does Q4_0 save memory?",
-                "Why use SHA-256 in AXMQ?",
-                "How does RoPE encode position?",
-                "/stats",
+                "Hi",
+                "Kaise ho?",
+                "Why is the sky blue?",
+                "Write a short story about a curious robot",
+                "Write a Python function to check if a number is prime",
+                "What is (15 + 27) * 2?",
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 suggestions.forEach { prompt ->
@@ -405,12 +407,12 @@ private fun EmptyChatHero(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "REAL ON-DEVICE COMPUTE",
+                        text = "FROM-SCRATCH NEURAL TRANSFORMER",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = "This starter model is genuinely trained from scratch on-device over the bundled 71.7 KB technical corpus. Expect compact mini-LLM outputs — train longer or import a larger .axmq / .gguf file in the Models tab.",
+                        text = "Every response is generated token-by-token by our own Pre-RMSNorm + GQA + RoPE + SwiGLU Transformer weights trained from scratch with zero templates or external weights.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

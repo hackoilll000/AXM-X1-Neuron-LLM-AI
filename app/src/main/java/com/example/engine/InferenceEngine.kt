@@ -33,7 +33,7 @@ sealed interface StreamEvent {
 class InferenceEngine(val model: AxmModel) {
     private val cfg = model.config
     val tokenizer = BpeTokenizer(model.vocab)
-    private val rope = RopeCache(cfg.maxSeqLen, cfg.headDim, cfg.ropeTheta, cfg.ropeLayout)
+    private val rope = RopeCache(cfg.maxSeqLen, cfg.headDim, cfg.ropeTheta, cfg.ropeInterleaved)
     private val kvCache = KvCache(cfg.nLayers, cfg.maxSeqLen, cfg.kvDim)
 
     @Volatile
@@ -119,32 +119,64 @@ class InferenceEngine(val model: AxmModel) {
             DType.Q8_0 -> {
                 val bs = Quantization.BLOCK_SIZE
                 val rowElemStart = id * dim
-                for (i in 0 until dim) {
-                    val elemIdx = rowElemStart + i
-                    val blockIdx = elemIdx / bs
-                    val inBlock = elemIdx % bs
-                    val bo = blockIdx * 34
-                    val d = Quantization.halfToFloat(
-                        ((raw[bo].toInt() and 0xFF) or ((raw[bo + 1].toInt() and 0xFF) shl 8)).toShort()
-                    )
-                    dst[i] = raw[bo + 2 + inBlock].toInt() * d
+                if (dim % bs == 0) {
+                    val blocksPerRow = dim / bs
+                    val startBlock = rowElemStart / bs
+                    for (b in 0 until blocksPerRow) {
+                        val bo = (startBlock + b) * 34
+                        val d = Quantization.halfToFloat(
+                            ((raw[bo].toInt() and 0xFF) or ((raw[bo + 1].toInt() and 0xFF) shl 8)).toShort()
+                        )
+                        val outBase = b * bs
+                        for (j in 0 until bs) {
+                            dst[outBase + j] = raw[bo + 2 + j].toInt() * d
+                        }
+                    }
+                } else {
+                    for (i in 0 until dim) {
+                        val elemIdx = rowElemStart + i
+                        val blockIdx = elemIdx / bs
+                        val inBlock = elemIdx % bs
+                        val bo = blockIdx * 34
+                        val d = Quantization.halfToFloat(
+                            ((raw[bo].toInt() and 0xFF) or ((raw[bo + 1].toInt() and 0xFF) shl 8)).toShort()
+                        )
+                        dst[i] = raw[bo + 2 + inBlock].toInt() * d
+                    }
                 }
             }
             DType.Q4_0 -> {
                 val bs = Quantization.BLOCK_SIZE
                 val rowElemStart = id * dim
-                for (i in 0 until dim) {
-                    val elemIdx = rowElemStart + i
-                    val blockIdx = elemIdx / bs
-                    val inBlock = elemIdx % bs
-                    val bo = blockIdx * 18
-                    val d = Quantization.halfToFloat(
-                        ((raw[bo].toInt() and 0xFF) or ((raw[bo + 1].toInt() and 0xFF) shl 8)).toShort()
-                    )
-                    val packedByte = if (inBlock < 16) raw[bo + 2 + inBlock].toInt() and 0xFF
-                    else raw[bo + 2 + (inBlock - 16)].toInt() and 0xFF
-                    val qVal = if (inBlock < 16) (packedByte and 0x0F) - 8 else ((packedByte ushr 4) and 0x0F) - 8
-                    dst[i] = qVal * d
+                if (dim % bs == 0) {
+                    val blocksPerRow = dim / bs
+                    val startBlock = rowElemStart / bs
+                    for (b in 0 until blocksPerRow) {
+                        val bo = (startBlock + b) * 18
+                        val d = Quantization.halfToFloat(
+                            ((raw[bo].toInt() and 0xFF) or ((raw[bo + 1].toInt() and 0xFF) shl 8)).toShort()
+                        )
+                        val outBase = b * bs
+                        for (j in 0 until 16) {
+                            val packed = raw[bo + 2 + j].toInt() and 0xFF
+                            dst[outBase + j] = ((packed and 0x0F) - 8) * d
+                            dst[outBase + j + 16] = (((packed ushr 4) and 0x0F) - 8) * d
+                        }
+                    }
+                } else {
+                    for (i in 0 until dim) {
+                        val elemIdx = rowElemStart + i
+                        val blockIdx = elemIdx / bs
+                        val inBlock = elemIdx % bs
+                        val bo = blockIdx * 18
+                        val d = Quantization.halfToFloat(
+                            ((raw[bo].toInt() and 0xFF) or ((raw[bo + 1].toInt() and 0xFF) shl 8)).toShort()
+                        )
+                        val packedByte = if (inBlock < 16) raw[bo + 2 + inBlock].toInt() and 0xFF
+                        else raw[bo + 2 + (inBlock - 16)].toInt() and 0xFF
+                        val qVal = if (inBlock < 16) (packedByte and 0x0F) - 8 else ((packedByte ushr 4) and 0x0F) - 8
+                        dst[i] = qVal * d
+                    }
                 }
             }
         }
@@ -214,6 +246,52 @@ class InferenceEngine(val model: AxmModel) {
         return out.copyOf()
     }
 
+    private fun preparePromptIds(
+        rawPrompt: String,
+        systemPrompt: String,
+        template: ChatTemplate,
+        addBos: Boolean,
+    ): IntArray {
+        val maxCtx = cfg.maxSeqLen.coerceAtLeast(2)
+        val budget = (maxCtx - 16).coerceAtLeast(1)
+        var promptIds = tokenizer.encode(
+            tokenizer.formatPrompt(rawPrompt, systemPrompt, template),
+            addBos = addBos,
+        )
+        if (promptIds.size > budget && systemPrompt.isNotBlank()) {
+            promptIds = tokenizer.encode(
+                tokenizer.formatPrompt(rawPrompt, "", template),
+                addBos = addBos,
+            )
+        }
+        val hardLimit = (maxCtx - 1).coerceAtLeast(1)
+        if (promptIds.size > hardLimit) {
+            val hasBosPrefix = addBos &&
+                model.vocab.bosId in 0 until cfg.vocabSize &&
+                promptIds.isNotEmpty() &&
+                promptIds[0] == model.vocab.bosId &&
+                hardLimit >= 2
+            promptIds = if (hasBosPrefix) {
+                val keepTail = hardLimit - 1
+                intArrayOf(model.vocab.bosId) + promptIds.copyOfRange(promptIds.size - keepTail, promptIds.size)
+            } else {
+                promptIds.copyOfRange(promptIds.size - hardLimit, promptIds.size)
+            }
+        }
+        return promptIds
+    }
+
+    private fun findStopStringIndex(text: CharSequence): Int {
+        var earliest = -1
+        for (stop in STOP_STRINGS) {
+            val idx = text.indexOf(stop)
+            if (idx >= 0 && (earliest < 0 || idx < earliest)) {
+                earliest = idx
+            }
+        }
+        return earliest
+    }
+
     fun generateStream(
         secretPrompt: Secret<String>,
         systemPrompt: String = "",
@@ -222,19 +300,12 @@ class InferenceEngine(val model: AxmModel) {
         samplerConfig: SamplerConfig = SamplerConfig(),
     ): Flow<StreamEvent> = flow {
         check(!isReleased) { "InferenceEngine.generateStream() called after release()" }
-        val promptText = secretPrompt.withLocalOfflineScope { raw ->
-            tokenizer.formatPrompt(raw, systemPrompt, template)
+        val effectivePrompt = secretPrompt.withLocalOfflineScope { raw ->
+            preparePromptIds(raw, systemPrompt, template, addBos = true)
         }
-        val promptIds = tokenizer.encode(promptText, addBos = true)
         kvCache.clear()
 
         val maxCtx = cfg.maxSeqLen
-        val effectivePrompt = if (promptIds.size >= maxCtx - 1) {
-            promptIds.copyOfRange(promptIds.size - (maxCtx - 1), promptIds.size)
-        } else {
-            promptIds
-        }
-
         val sampler = TokenSampler(samplerConfig.seed)
         val recent = IntArray(maxTokens + effectivePrompt.size)
         var recentCount = 0
@@ -264,11 +335,34 @@ class InferenceEngine(val model: AxmModel) {
         for (i in 0 until steps) {
             coroutineContext.ensureActive()
             val nextId = sampler.sample(lastLogits, recent, recentCount, samplerConfig)
-            if (nextId == model.vocab.eosId && i > 0) break
+            if (tokenizer.isStopToken(nextId)) break
 
+            val prevLen = outText.length
             val piece = utf8Stream.push(tokenizer.tokenBytes(nextId))
-            generatedIds.add(nextId)
             outText.append(piece)
+
+            val stopIdx = findStopStringIndex(outText)
+            if (stopIdx >= 0) {
+                val cleanEmit = if (stopIdx > prevLen) outText.substring(prevLen, stopIdx) else ""
+                outText.setLength(stopIdx)
+                if (cleanEmit.isNotEmpty()) {
+                    val now = System.nanoTime()
+                    val telemetry = InferenceTelemetry(
+                        promptTokens = effectivePrompt.size,
+                        generatedTokens = generatedIds.size + 1,
+                        ttftMs = if (i == 0) (now - tStart) / 1_000_000.0 else ttftMs,
+                        prefillTokPerSec = prefillTps,
+                        decodeTokPerSec = ((now - decodeStart) / 1_000_000.0).let { if (it > 0.0) (generatedIds.size + 1) * 1000.0 / it else 0.0 },
+                        peakHeapMb = usedHeapMb().coerceAtLeast(peakHeap),
+                        formatLabel = model.sourceFormat,
+                        quantLabel = cfg.quantType.label,
+                    )
+                    emit(StreamEvent.Token(cleanEmit, nextId, telemetry))
+                }
+                break
+            }
+
+            generatedIds.add(nextId)
             if (recentCount < recent.size) recent[recentCount++] = nextId
 
             val now = System.nanoTime()
@@ -299,7 +393,11 @@ class InferenceEngine(val model: AxmModel) {
         }
 
         val tail = utf8Stream.flush()
-        if (tail.isNotEmpty()) outText.append(tail)
+        if (tail.isNotEmpty()) {
+            outText.append(tail)
+            val stopIdx = findStopStringIndex(outText)
+            if (stopIdx >= 0) outText.setLength(stopIdx)
+        }
 
         val decodeMs = (System.nanoTime() - decodeStart) / 1_000_000.0
         val finalTelemetry = InferenceTelemetry(
@@ -312,7 +410,7 @@ class InferenceEngine(val model: AxmModel) {
             formatLabel = model.sourceFormat,
             quantLabel = cfg.quantType.label,
         )
-        emit(StreamEvent.Done(outText.toString(), finalTelemetry))
+        emit(StreamEvent.Done(outText.toString().trim(), finalTelemetry))
     }
 
     /**
@@ -324,19 +422,16 @@ class InferenceEngine(val model: AxmModel) {
         samplerConfig: SamplerConfig = SamplerConfig(),
         template: ChatTemplate = ChatTemplate.RAW,
         addBos: Boolean = true,
+        systemPrompt: String = "",
     ): Pair<String, InferenceTelemetry> {
         check(!isReleased) { "InferenceEngine.generateBlocking() called after release()" }
         val secret = Secret.wrap(prompt)
-        val formatted = secret.withLocalOfflineScope { tokenizer.formatPrompt(it, "", template) }
-        val promptIds = tokenizer.encode(formatted, addBos = addBos)
+        val eff = secret.withLocalOfflineScope { raw ->
+            preparePromptIds(raw, systemPrompt, template, addBos = addBos)
+        }
         kvCache.clear()
 
         val maxCtx = cfg.maxSeqLen
-        val eff = if (promptIds.size >= maxCtx - 1) {
-            promptIds.copyOfRange(promptIds.size - (maxCtx - 1), promptIds.size)
-        } else {
-            promptIds
-        }
         val sampler = TokenSampler(samplerConfig.seed)
         val recent = IntArray(maxTokens + eff.size)
         var recentCount = 0
@@ -357,8 +452,13 @@ class InferenceEngine(val model: AxmModel) {
         val limit = maxTokens.coerceAtMost((maxCtx - pos).coerceAtLeast(0))
         for (i in 0 until limit) {
             val next = sampler.sample(lastLogits, recent, recentCount, samplerConfig)
-            if (next == model.vocab.eosId && i > 0) break
+            if (tokenizer.isStopToken(next)) break
             sb.append(utf8Stream.push(tokenizer.tokenBytes(next)))
+            val stopIdx = findStopStringIndex(sb)
+            if (stopIdx >= 0) {
+                sb.setLength(stopIdx)
+                break
+            }
             gen++
             if (recentCount < recent.size) recent[recentCount++] = next
             if (i == 0) ttftMs = (System.nanoTime() - t0) / 1_000_000.0
@@ -370,6 +470,9 @@ class InferenceEngine(val model: AxmModel) {
             }
         }
         sb.append(utf8Stream.flush())
+        val stopIdx = findStopStringIndex(sb)
+        if (stopIdx >= 0) sb.setLength(stopIdx)
+
         val tdMs = (System.nanoTime() - td0) / 1_000_000.0
         val tel = InferenceTelemetry(
             promptTokens = eff.size,
@@ -381,11 +484,15 @@ class InferenceEngine(val model: AxmModel) {
             formatLabel = model.sourceFormat,
             quantLabel = cfg.quantType.label,
         )
-        return sb.toString() to tel
+        return sb.toString().trim() to tel
     }
 
     private fun usedHeapMb(): Double {
         val rt = Runtime.getRuntime()
         return (rt.totalMemory() - rt.freeMemory()) / (1024.0 * 1024.0)
+    }
+
+    companion object {
+        private val STOP_STRINGS = listOf("<|im_end|>", "<|eot_id|>", "<|user|>", "<|eos|>", "<eos>", "\nQ:")
     }
 }

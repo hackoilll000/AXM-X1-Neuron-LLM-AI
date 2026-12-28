@@ -1,24 +1,11 @@
 package com.example.engine
 
+import java.util.stream.IntStream
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
-
-/**
- * Standardized RoPE pairing layout stored directly in model header metadata.
- */
-enum class RopeLayout(val id: Int, val label: String) {
-    SPLIT_HALF(0, "split_half"),
-    INTERLEAVED(1, "interleaved");
-
-    companion object {
-        fun fromId(id: Int): RopeLayout = entries.firstOrNull { it.id == id } ?: SPLIT_HALF
-        fun fromLabel(label: String?): RopeLayout =
-            entries.firstOrNull { it.label.equals(label, ignoreCase = true) } ?: SPLIT_HALF
-    }
-}
 
 /**
  * Pure Kotlin Transformer compute kernels for AXM-X1: Neuron.
@@ -124,7 +111,7 @@ object TensorOps {
     }
 
     private fun matmulF32Bytes(raw: ByteArray, x: FloatArray, out: FloatArray, outDim: Int, inDim: Int) {
-        for (i in 0 until outDim) {
+        fun row(i: Int) {
             var sum = 0f
             var bo = i * inDim * 4
             for (j in 0 until inDim) {
@@ -137,10 +124,12 @@ object TensorOps {
             }
             out[i] = sum
         }
+        if (outDim >= 256) IntStream.range(0, outDim).parallel().forEach { row(it) }
+        else for (i in 0 until outDim) row(i)
     }
 
     private fun matmulF16Bytes(raw: ByteArray, x: FloatArray, out: FloatArray, outDim: Int, inDim: Int) {
-        for (i in 0 until outDim) {
+        fun row(i: Int) {
             var sum = 0f
             var bo = i * inDim * 2
             for (j in 0 until inDim) {
@@ -150,6 +139,8 @@ object TensorOps {
             }
             out[i] = sum
         }
+        if (outDim >= 256) IntStream.range(0, outDim).parallel().forEach { row(it) }
+        else for (i in 0 until outDim) row(i)
     }
 
     /**
@@ -164,7 +155,7 @@ object TensorOps {
         }
         val blocksPerRow = inDim / bs
         val rowStride = blocksPerRow * 34
-        for (i in 0 until outDim) {
+        fun row(i: Int) {
             var sum = 0f
             val rowOff = i * rowStride
             for (b in 0 until blocksPerRow) {
@@ -181,6 +172,8 @@ object TensorOps {
             }
             out[i] = sum
         }
+        if (outDim >= 256) IntStream.range(0, outDim).parallel().forEach { row(it) }
+        else for (i in 0 until outDim) row(i)
     }
 
     /**
@@ -195,7 +188,7 @@ object TensorOps {
         }
         val blocksPerRow = inDim / bs
         val rowStride = blocksPerRow * 18
-        for (i in 0 until outDim) {
+        fun row(i: Int) {
             var sum = 0f
             val rowOff = i * rowStride
             for (b in 0 until blocksPerRow) {
@@ -215,6 +208,8 @@ object TensorOps {
             }
             out[i] = sum
         }
+        if (outDim >= 256) IntStream.range(0, outDim).parallel().forEach { row(it) }
+        else for (i in 0 until outDim) row(i)
     }
 
     fun rmsNorm(x: FloatArray, weight: FloatArray, out: FloatArray, eps: Float = 1e-5f, label: String = "rmsNorm") {
@@ -306,13 +301,13 @@ object TensorOps {
 
 /**
  * Single standardized Rotary Positional Embedding (RoPE) helper for forward & backward passes.
- * Supports both SPLIT_HALF ([i, i + headDim/2]) and INTERLEAVED ([2*i, 2*i + 1]) layouts.
+ * Supports both interleaved `(2*i, 2*i+1)` (Llama/Mistral) and split-half/NeoX `(i, i+half)` (Qwen2/SmolLM2/Phi).
  */
 class RopeCache(
     val maxSeqLen: Int,
     val headDim: Int,
     val theta: Float = 10000f,
-    val layout: RopeLayout = RopeLayout.SPLIT_HALF,
+    val ropeInterleaved: Boolean = true,
 ) {
     private val half = headDim / 2
     val cosTable = FloatArray(maxSeqLen * half)
@@ -362,66 +357,60 @@ class RopeCache(
     }
 
     private fun rotateForward(vec: FloatArray, vecOffset: Int, heads: Int, trigBase: Int) {
-        when (layout) {
-            RopeLayout.SPLIT_HALF -> {
-                for (h in 0 until heads) {
-                    val off = vecOffset + h * headDim
-                    for (i in 0 until half) {
-                        val c = cosTable[trigBase + i]
-                        val s = sinTable[trigBase + i]
-                        val v0 = vec[off + i]
-                        val v1 = vec[off + i + half]
-                        vec[off + i] = v0 * c - v1 * s
-                        vec[off + i + half] = v0 * s + v1 * c
-                    }
+        if (ropeInterleaved) {
+            for (h in 0 until heads) {
+                val off = vecOffset + h * headDim
+                for (i in 0 until half) {
+                    val c = cosTable[trigBase + i]
+                    val s = sinTable[trigBase + i]
+                    val idx0 = off + 2 * i
+                    val idx1 = idx0 + 1
+                    val v0 = vec[idx0]
+                    val v1 = vec[idx1]
+                    vec[idx0] = v0 * c - v1 * s
+                    vec[idx1] = v0 * s + v1 * c
                 }
             }
-            RopeLayout.INTERLEAVED -> {
-                for (h in 0 until heads) {
-                    val off = vecOffset + h * headDim
-                    for (i in 0 until half) {
-                        val c = cosTable[trigBase + i]
-                        val s = sinTable[trigBase + i]
-                        val idx0 = off + 2 * i
-                        val idx1 = idx0 + 1
-                        val v0 = vec[idx0]
-                        val v1 = vec[idx1]
-                        vec[idx0] = v0 * c - v1 * s
-                        vec[idx1] = v0 * s + v1 * c
-                    }
+        } else {
+            for (h in 0 until heads) {
+                val off = vecOffset + h * headDim
+                for (i in 0 until half) {
+                    val c = cosTable[trigBase + i]
+                    val s = sinTable[trigBase + i]
+                    val v0 = vec[off + i]
+                    val v1 = vec[off + i + half]
+                    vec[off + i] = v0 * c - v1 * s
+                    vec[off + i + half] = v0 * s + v1 * c
                 }
             }
         }
     }
 
     private fun rotateBackward(grad: FloatArray, vecOffset: Int, heads: Int, trigBase: Int) {
-        when (layout) {
-            RopeLayout.SPLIT_HALF -> {
-                for (h in 0 until heads) {
-                    val off = vecOffset + h * headDim
-                    for (i in 0 until half) {
-                        val c = cosTable[trigBase + i]
-                        val s = sinTable[trigBase + i]
-                        val g0 = grad[off + i]
-                        val g1 = grad[off + i + half]
-                        grad[off + i] = g0 * c + g1 * s
-                        grad[off + i + half] = -g0 * s + g1 * c
-                    }
+        if (ropeInterleaved) {
+            for (h in 0 until heads) {
+                val off = vecOffset + h * headDim
+                for (i in 0 until half) {
+                    val c = cosTable[trigBase + i]
+                    val s = sinTable[trigBase + i]
+                    val idx0 = off + 2 * i
+                    val idx1 = idx0 + 1
+                    val g0 = grad[idx0]
+                    val g1 = grad[idx1]
+                    grad[idx0] = g0 * c + g1 * s
+                    grad[idx1] = -g0 * s + g1 * c
                 }
             }
-            RopeLayout.INTERLEAVED -> {
-                for (h in 0 until heads) {
-                    val off = vecOffset + h * headDim
-                    for (i in 0 until half) {
-                        val c = cosTable[trigBase + i]
-                        val s = sinTable[trigBase + i]
-                        val idx0 = off + 2 * i
-                        val idx1 = idx0 + 1
-                        val g0 = grad[idx0]
-                        val g1 = grad[idx1]
-                        grad[idx0] = g0 * c + g1 * s
-                        grad[idx1] = -g0 * s + g1 * c
-                    }
+        } else {
+            for (h in 0 until heads) {
+                val off = vecOffset + h * headDim
+                for (i in 0 until half) {
+                    val c = cosTable[trigBase + i]
+                    val s = sinTable[trigBase + i]
+                    val g0 = grad[off + i]
+                    val g1 = grad[off + i + half]
+                    grad[off + i] = g0 * c + g1 * s
+                    grad[off + i + half] = -g0 * s + g1 * c
                 }
             }
         }

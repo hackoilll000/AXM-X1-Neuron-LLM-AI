@@ -9,7 +9,7 @@ import kotlin.math.sqrt
 
 /**
  * Full GGUF v3 binary Reader & Writer implemented in pure Kotlin with zero external libraries.
- * Persists RopeLayout metadata (`$arch.rope.layout`) and exact special token IDs.
+ * Auto-selects and persists RoPE layout (`$arch.rope.layout`) and special token IDs.
  */
 object GgufCodec {
     private const val GGUF_MAGIC = 0x46554747 // "GGUF" little-endian
@@ -75,7 +75,7 @@ object GgufCodec {
         kvU32("$arch.attention.head_count", c.nHeads)
         kvU32("$arch.attention.head_count_kv", c.nKvHeads)
         kvF32("$arch.rope.freq_base", c.ropeTheta)
-        kvStr("$arch.rope.layout", c.ropeLayout.label)
+        kvStr("$arch.rope.layout", if (c.ropeInterleaved) "interleaved" else "split_half")
         kvF32("$arch.attention.layer_norm_rms_epsilon", c.normEps)
         kvU32("tokenizer.ggml.padding_token_id", model.vocab.padId)
         kvU32("tokenizer.ggml.bos_token_id", model.vocab.bosId)
@@ -182,9 +182,14 @@ object GgufCodec {
             descs.add(TDesc(tName, shape, dtype, offset))
         }
 
-        val alignment = (kv["general.alignment"] as? Number)?.toInt() ?: ALIGNMENT
-        val rem = buf.position() % alignment
-        if (rem != 0) buf.position(buf.position() + (alignment - rem))
+        if (tensorCount > 0) {
+            val alignment = (kv["general.alignment"] as? Number)?.toInt() ?: ALIGNMENT
+            val rem = buf.position() % alignment
+            if (rem != 0) {
+                val aligned = buf.position() + (alignment - rem)
+                if (aligned <= bytes.size) buf.position(aligned)
+            }
+        }
         val dataStart = buf.position()
 
         val tensors = descs.map { d ->
@@ -200,10 +205,28 @@ object GgufCodec {
         }
 
         val arch = (kv["general.architecture"] as? String) ?: "llama"
+        val archLower = arch.lowercase()
         val name = (kv["general.name"] as? String) ?: "axm-x1-gguf"
         val qId = (kv["general.file_type"] as? Number)?.toInt() ?: 0
-        val quantType = runCatching { DType.fromGgufTypeId(qId) }.getOrDefault(DType.F32)
-        val ropeLayout = RopeLayout.fromLabel(kv["$arch.rope.layout"] as? String)
+        val quantType = runCatching { DType.fromGgufTypeId(qId) }.getOrElse {
+            when (qId) {
+                7 -> DType.Q8_0
+                else -> tensors.firstOrNull { it.shape.size == 2 && it.name.contains("attn_q") }?.dtype ?: DType.F32
+            }
+        }
+        val explicitRope = (kv["$arch.rope.layout"] as? String)?.lowercase()
+        val ropeInterleaved = when {
+            explicitRope == "interleaved" -> true
+            explicitRope == "split_half" || explicitRope == "neox" -> false
+            archLower.contains("qwen2") ||
+                archLower.contains("gptneox") ||
+                archLower.contains("phi3") ||
+                archLower.contains("phi2") ||
+                archLower.contains("smollm") ||
+                archLower.contains("starcoder") -> false
+            archLower.contains("llama") || archLower.contains("mistral") -> true
+            else -> true
+        }
 
         @Suppress("UNCHECKED_CAST")
         val tokens = (kv["tokenizer.ggml.tokens"] as? List<String>) ?: emptyList()
@@ -215,6 +238,8 @@ object GgufCodec {
             if (sp > 0 && sp < line.length - 1) line.substring(0, sp) to line.substring(sp + 1) else null
         }
 
+        val nHeads = (kv["$arch.attention.head_count"] as? Number)?.toInt() ?: 4
+        val nKvHeads = (kv["$arch.attention.head_count_kv"] as? Number)?.toInt() ?: nHeads
         val config = ModelConfig(
             name = name,
             architecture = arch,
@@ -222,11 +247,11 @@ object GgufCodec {
             dim = (kv["$arch.embedding_length"] as? Number)?.toInt() ?: 64,
             hiddenDim = (kv["$arch.feed_forward_length"] as? Number)?.toInt() ?: 128,
             nLayers = (kv["$arch.block_count"] as? Number)?.toInt() ?: 2,
-            nHeads = (kv["$arch.attention.head_count"] as? Number)?.toInt() ?: 4,
-            nKvHeads = (kv["$arch.attention.head_count_kv"] as? Number)?.toInt() ?: 4,
+            nHeads = nHeads,
+            nKvHeads = nKvHeads,
             maxSeqLen = (kv["$arch.context_length"] as? Number)?.toInt() ?: 64,
             ropeTheta = (kv["$arch.rope.freq_base"] as? Number)?.toFloat() ?: 10000f,
-            ropeLayout = ropeLayout,
+            ropeInterleaved = ropeInterleaved,
             normEps = (kv["$arch.attention.layer_norm_rms_epsilon"] as? Number)?.toFloat() ?: 1e-5f,
             quantType = quantType,
         )
@@ -234,17 +259,36 @@ object GgufCodec {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         val hex = digest.joinToString("") { "%02x".format(it) }
 
+        val padId = (kv["tokenizer.ggml.padding_token_id"] as? Number)?.toInt()
+            ?: tokens.indexOf(BpeTokenizer.PAD_TOKEN)
+        val bosId = (kv["tokenizer.ggml.bos_token_id"] as? Number)?.toInt()
+            ?: tokens.indexOf(BpeTokenizer.BOS_TOKEN).takeIf { it >= 0 }
+            ?: tokens.indexOf("<s>").takeIf { it >= 0 }
+            ?: tokens.indexOf("<bos>").takeIf { it >= 0 }
+            ?: -1
+        val eosId = (kv["tokenizer.ggml.eos_token_id"] as? Number)?.toInt()
+            ?: tokens.indexOf(BpeTokenizer.EOS_TOKEN).takeIf { it >= 0 }
+            ?: tokens.indexOf("<|im_end|>").takeIf { it >= 0 }
+            ?: tokens.indexOf("<|eot_id|>").takeIf { it >= 0 }
+            ?: tokens.indexOf("</s>").takeIf { it >= 0 }
+            ?: tokens.indexOf("<|endoftext|>").takeIf { it >= 0 }
+            ?: -1
+        val userId = (kv["tokenizer.axm.user_token_id"] as? Number)?.toInt()
+            ?: tokens.indexOf(BpeTokenizer.USER_TOKEN)
+        val assistantId = (kv["tokenizer.axm.assistant_token_id"] as? Number)?.toInt()
+            ?: tokens.indexOf(BpeTokenizer.ASSISTANT_TOKEN)
+
         return AxmModel(
             config = config,
             vocab = BpeVocab(
                 tokens = tokens,
                 scores = scores,
                 merges = merges,
-                padId = (kv["tokenizer.ggml.padding_token_id"] as? Number)?.toInt() ?: BpeTokenizer.PAD_ID,
-                bosId = (kv["tokenizer.ggml.bos_token_id"] as? Number)?.toInt() ?: BpeTokenizer.BOS_ID,
-                eosId = (kv["tokenizer.ggml.eos_token_id"] as? Number)?.toInt() ?: BpeTokenizer.EOS_ID,
-                userId = (kv["tokenizer.axm.user_token_id"] as? Number)?.toInt() ?: BpeTokenizer.USER_ID,
-                assistantId = (kv["tokenizer.axm.assistant_token_id"] as? Number)?.toInt() ?: BpeTokenizer.ASSISTANT_ID,
+                padId = padId,
+                bosId = bosId,
+                eosId = eosId,
+                userId = userId,
+                assistantId = assistantId,
             ),
             tensors = tensors,
             sourceFormat = "GGUF v3",

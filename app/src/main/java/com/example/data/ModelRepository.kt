@@ -11,6 +11,8 @@ import com.example.engine.TrainResult
 import com.example.engine.TrainStepLog
 import com.example.engine.TransformerTrainer
 import java.io.File
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -23,8 +25,8 @@ data class StoredModelInfo(
 )
 
 /**
- * Zero-permission app-internal model storage + SAF Document URI import/export.
- * Never requests READ_EXTERNAL_STORAGE / READ_MEDIA_IMAGES / INTERNET.
+ * Zero-permission app-internal neural model storage + SAF Document URI import/export.
+ * Installs pre-trained from-scratch AXM-X1 neural weights from `assets/models/` on first launch.
  */
 class ModelRepository(private val context: Context) {
 
@@ -33,6 +35,30 @@ class ModelRepository(private val context: Context) {
 
     fun loadBundledCorpus(): String =
         context.assets.open("corpus_tech.txt").bufferedReader(Charsets.UTF_8).use { it.readText() }
+
+    fun ensureBundledModelsInstalled(): List<StoredModelInfo> {
+        val assetModels = runCatching { context.assets.list("models")?.toList().orEmpty() }
+            .getOrDefault(emptyList())
+            .filter { it.endsWith(".axmq") || it.endsWith(".gguf") || it.endsWith(".axmckpt") }
+
+        val legacyCache = File(modelsDir, "axm-x1-neuron-10m-q4_0.axmq")
+        if (legacyCache.exists() && !assetModels.contains("axm-x1-neuron-10m-q4_0.axmq")) {
+            legacyCache.delete()
+        }
+
+        for (name in assetModels) {
+            val dst = File(modelsDir, name)
+            runCatching {
+                context.assets.open("models/$name").use { input ->
+                    val assetBytes = input.readBytes()
+                    if (!dst.exists() || dst.length() != assetBytes.size.toLong()) {
+                        dst.writeBytes(assetBytes)
+                    }
+                }
+            }
+        }
+        return listSavedModels()
+    }
 
     fun listSavedModels(): List<StoredModelInfo> {
         val files = modelsDir.listFiles { f ->
@@ -48,7 +74,7 @@ class ModelRepository(private val context: Context) {
                 fileName = f.name,
                 format = fmt,
                 sizeBytes = f.length(),
-                sha256Short = sha256Short(f.readBytes()),
+                sha256Short = sha256Short(f),
                 path = f.absolutePath,
             )
         }
@@ -120,8 +146,15 @@ class ModelRepository(private val context: Context) {
         }
     }
 
-    private fun sha256Short(bytes: ByteArray): String {
-        val d = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-        return d.take(6).joinToString("") { "%02x".format(it) }
+    private fun sha256Short(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { fis ->
+            val dis = DigestInputStream(fis, digest)
+            val buf = ByteArray(8192)
+            while (dis.read(buf) >= 0) {
+                // streaming digest
+            }
+        }
+        return digest.digest().take(6).joinToString("") { "%02x".format(it) }
     }
 }

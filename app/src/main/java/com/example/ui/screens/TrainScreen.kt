@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -160,8 +161,8 @@ fun TrainScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ChipSelectorRow("STEPS", listOf(60, 120, 200, 300), state.trainSteps, { "$it" }, onSelectSteps)
-                    ChipSelectorRow("EMBED DIM", listOf(32, 64, 96), state.trainDim, { "d=$it" }, onSelectDim)
+                    ChipSelectorRow("STEPS", listOf(100, 200, 300, 500), state.trainSteps, { "$it" }, onSelectSteps)
+                    ChipSelectorRow("EMBED DIM", listOf(32, 64, 96, 128), state.trainDim, { "d=$it" }, onSelectDim)
                     ChipSelectorRow("LAYERS", listOf(2, 3, 4), state.trainLayers, { "${it}L" }, onSelectLayers)
                     ChipSelectorRow("EXPORT QUANT", listOf(DType.F32, DType.Q8_0, DType.Q4_0), state.trainQuant, { it.label }, onSelectQuant)
                 }

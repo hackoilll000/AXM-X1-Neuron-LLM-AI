@@ -19,7 +19,7 @@ data class ModelConfig(
     val nKvHeads: Int,
     val maxSeqLen: Int,
     val ropeTheta: Float = 10000f,
-    val ropeLayout: RopeLayout = RopeLayout.SPLIT_HALF,
+    val ropeInterleaved: Boolean = true,
     val normEps: Float = 1e-5f,
     val quantType: DType = DType.F32,
 ) {
@@ -107,7 +107,7 @@ data class AxmModel(
  * Native AXMQ / AXMCKPT binary codec (v2, backward-compatible with v1):
  *  - Magic "AXMQ" (4 bytes)
  *  - Version u32 (2)
- *  - Architecture config header (including ropeLayout flag)
+ *  - Architecture config header (including ropeInterleaved flag)
  *  - Embedded BPE vocabulary & merge slab (including exact special IDs 0..4)
  *  - 64-byte aligned tensor directory & raw quantized tensor slab
  *  - Trailing 32-byte SHA-256 integrity checksum verified on every load
@@ -152,7 +152,7 @@ object AxmqCodec {
         writeInt(model.config.nKvHeads)
         writeInt(model.config.maxSeqLen)
         writeFloat(model.config.ropeTheta)
-        writeInt(model.config.ropeLayout.id)
+        writeInt(if (model.config.ropeInterleaved) 1 else 0)
         writeFloat(model.config.normEps)
         writeInt(model.config.quantType.id)
 
@@ -241,7 +241,7 @@ object AxmqCodec {
         val nKvHeads = buf.int
         val maxSeqLen = buf.int
         val ropeTheta = buf.float
-        val ropeLayout = if (version >= VERSION_V2) RopeLayout.fromId(buf.int) else RopeLayout.SPLIT_HALF
+        val ropeInterleaved = if (version >= VERSION_V2) buf.int != 0 else true
         val normEps = buf.float
         val quantType = DType.fromId(buf.int)
 
@@ -256,7 +256,7 @@ object AxmqCodec {
             nKvHeads = nKvHeads,
             maxSeqLen = maxSeqLen,
             ropeTheta = ropeTheta,
-            ropeLayout = ropeLayout,
+            ropeInterleaved = ropeInterleaved,
             normEps = normEps,
             quantType = quantType,
         )

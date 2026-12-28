@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.AxmStudioViewModel
 import com.example.ui.StudioTab
+import com.example.ui.formatParamCount
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.DoctorScreen
 import com.example.ui.screens.ModelsScreen
@@ -142,7 +143,9 @@ private fun AxmStudioApp(vm: AxmStudioViewModel = viewModel()) {
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
                             Text(
-                                text = state.loadedModel?.let { "${it.config.name} · ${it.config.quantType.label}" } ?: "Initializing engine…",
+                                text = state.loadedModel?.let { m ->
+                                    "${m.config.name} · ${formatParamCount(m.totalParameters)} · ${m.config.quantType.label}"
+                                } ?: "Loading neural weights…",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -215,12 +218,7 @@ private fun AxmStudioApp(vm: AxmStudioViewModel = viewModel()) {
                             modifier = Modifier.align(Alignment.Center).padding(24.dp),
                         ) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                            Text("Training starter mini-LLM offline…", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Step ${state.trainLogs.lastOrNull()?.step ?: 0}/60 · loss ${state.trainLogs.lastOrNull()?.let { "%.3f".format(it.loss) } ?: "…"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary,
-                            )
+                            Text("Loading AXM-X1: Neuron weights…", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
                         when (state.activeTab) {

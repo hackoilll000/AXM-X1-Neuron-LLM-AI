@@ -10,9 +10,19 @@ import java.security.MessageDigest
  */
 enum class ChatTemplate(val label: String) {
     AXM_CHAT("AXM-X1 Chat"),
+    NEURON_CHAT("Neuron 10M"),
     CHAT_ML("ChatML"),
     LLAMA3("Llama3"),
     RAW("Raw"),
+}
+
+/**
+ * Detected BPE pre-tokenization / byte-mapping convention.
+ */
+enum class BpeStyle {
+    NATIVE_AXM,
+    SENTENCEPIECE, // Vocab uses U+2581 '▁' for spaces
+    GPT2_BYTE,     // Vocab uses U+0120 'Ġ' (GPT-2 / Qwen2 / SmolLM2 bytes-to-unicode)
 }
 
 /**
@@ -40,7 +50,6 @@ class Utf8StreamDecoder {
     private fun validPrefixLength(bytes: List<Byte>): Int {
         val n = bytes.size
         if (n == 0) return 0
-        // Scan backwards up to 3 bytes to see if a multi-byte UTF-8 sequence is incomplete at tail
         var checkStart = (n - 3).coerceAtLeast(0)
         while (checkStart < n) {
             val lead = bytes[checkStart].toInt() and 0xFF
@@ -49,11 +58,9 @@ class Utf8StreamDecoder {
                 lead and 0xE0 == 0xC0 -> 2
                 lead and 0xF0 == 0xE0 -> 3
                 lead and 0xF8 == 0xF0 -> 4
-                else -> 1 // continuation or invalid byte
+                else -> 1
             }
-            if (checkStart + expectedLen > n) {
-                return checkStart
-            }
+            if (checkStart + expectedLen > n) return checkStart
             checkStart += expectedLen
         }
         return n
@@ -150,22 +157,37 @@ object AxmtokCodec {
 }
 
 /**
- * Pure Kotlin byte-level UTF-8 BPE tokenizer & vocabulary trainer for AXM-X1: Neuron.
- * Enforces exact special token IDs:
- *   0 = <|pad|>, 1 = <|bos|>, 2 = <|eos|>, 3 = <|user|>, 4 = <|assistant|>
- * followed by all 256 byte tokens (IDs 5..260) and learned BPE merges (261+).
+ * Pure Kotlin BPE tokenizer supporting:
+ * 1. Native AXM byte-level BPE (<0xXX> fallback)
+ * 2. SentencePiece BPE ('▁' / \u2581 space prefixing + score-ranked or merge-ranked merges)
+ * 3. GPT-2 / Qwen2 / SmolLM2 byte-level BPE ('Ġ' / \u0120 + standard 256-entry bytes-to-unicode table)
+ *
+ * Splits and matches special tokens verbatim BEFORE BPE merges.
  */
 class BpeTokenizer(val vocab: BpeVocab) {
     private val tokenToId: Map<String, Int>
     private val mergeRank: Map<Pair<String, String>, Int>
-    private val specialTokens: List<Pair<String, Int>>
+    private val specialTokensSorted: List<Pair<String, Int>>
+    private val specialIdSet: Set<Int>
+    val style: BpeStyle
 
     init {
         val map = HashMap<String, Int>(vocab.tokens.size * 2)
+        var hasGpt2 = false
+        var hasSp = false
         for (i in vocab.tokens.indices) {
-            map.putIfAbsent(vocab.tokens[i], i)
+            val tok = vocab.tokens[i]
+            map.putIfAbsent(tok, i)
+            if (!hasGpt2 && tok.indexOf('\u0120') >= 0) hasGpt2 = true
+            if (!hasSp && tok.indexOf('\u2581') >= 0) hasSp = true
         }
         tokenToId = map
+
+        style = when {
+            hasGpt2 -> BpeStyle.GPT2_BYTE
+            hasSp -> BpeStyle.SENTENCEPIECE
+            else -> BpeStyle.NATIVE_AXM
+        }
 
         val ranks = HashMap<Pair<String, String>, Int>(vocab.merges.size * 2)
         for (i in vocab.merges.indices) {
@@ -173,23 +195,66 @@ class BpeTokenizer(val vocab: BpeVocab) {
         }
         mergeRank = ranks
 
-        specialTokens = listOf(
-            PAD_TOKEN to vocab.padId,
-            BOS_TOKEN to vocab.bosId,
-            EOS_TOKEN to vocab.eosId,
-            USER_TOKEN to vocab.userId,
-            ASSISTANT_TOKEN to vocab.assistantId,
-        )
+        // Collect all known special tokens present in the vocab + control IDs
+        val specialCandidates = LinkedHashMap<String, Int>()
+        fun addControlToken(expectedTok: String, id: Int, requireExactString: Boolean) {
+            if (id !in vocab.tokens.indices) return
+            val actualTok = vocab.tokens[id]
+            if (requireExactString && actualTok != expectedTok) return
+            specialCandidates.putIfAbsent(actualTok, id)
+        }
+        addControlToken(PAD_TOKEN, vocab.padId, requireExactString = false)
+        addControlToken(BOS_TOKEN, vocab.bosId, requireExactString = false)
+        addControlToken(EOS_TOKEN, vocab.eosId, requireExactString = false)
+        addControlToken(USER_TOKEN, vocab.userId, requireExactString = true)
+        addControlToken(ASSISTANT_TOKEN, vocab.assistantId, requireExactString = true)
+
+        for (lit in KNOWN_SPECIAL_LITERALS) {
+            val id = map[lit]
+            if (id != null) specialCandidates.putIfAbsent(lit, id)
+        }
+        // Any <|...|> token in GGUF/AXMQ vocab is treated as a verbatim special token
+        for (i in vocab.tokens.indices) {
+            val tok = vocab.tokens[i]
+            if (tok.length >= 5 && tok.startsWith("<|") && tok.endsWith("|>")) {
+                specialCandidates.putIfAbsent(tok, i)
+            }
+        }
+
+        // Longest special token first so greedy scanning matches exact delimiters
+        specialTokensSorted = specialCandidates.entries
+            .map { it.key to it.value }
+            .sortedByDescending { it.first.length }
+
+        specialIdSet = buildSet {
+            if (vocab.padId in vocab.tokens.indices) add(vocab.padId)
+            if (vocab.bosId in vocab.tokens.indices) add(vocab.bosId)
+            if (vocab.eosId in vocab.tokens.indices) add(vocab.eosId)
+            if (vocab.userId in vocab.tokens.indices && vocab.tokens[vocab.userId] == USER_TOKEN) add(vocab.userId)
+            if (vocab.assistantId in vocab.tokens.indices && vocab.tokens[vocab.assistantId] == ASSISTANT_TOKEN) add(vocab.assistantId)
+            specialCandidates.values.forEach { add(it) }
+        }
     }
 
     val vocabSize: Int get() = vocab.tokens.size
+
+    fun isStopToken(id: Int): Boolean {
+        if (id == vocab.eosId) return true
+        if (id !in vocab.tokens.indices) return false
+        return vocab.tokens[id] in CHAT_STOP_TOKENS
+    }
 
     fun formatPrompt(userPrompt: String, systemPrompt: String = "", template: ChatTemplate): String {
         val sys = systemPrompt.trim()
         return when (template) {
             ChatTemplate.AXM_CHAT -> buildString {
                 if (sys.isNotEmpty()) append(sys).append('\n')
-                append(USER_TOKEN).append(userPrompt.trim()).append(EOS_TOKEN).append(ASSISTANT_TOKEN)
+                append("Q: ").append(userPrompt.trim()).append("\nA: ")
+            }
+            ChatTemplate.NEURON_CHAT -> buildString {
+                if (sys.isNotEmpty()) append("<|user|>\n").append(sys).append("\n")
+                else append("<|user|>\n")
+                append(userPrompt.trim()).append("\n<|assistant|>\n")
             }
             ChatTemplate.CHAT_ML -> buildString {
                 if (sys.isNotEmpty()) append("<|im_start|>system\n").append(sys).append("<|im_end|>\n")
@@ -205,109 +270,226 @@ class BpeTokenizer(val vocab: BpeVocab) {
 
     fun encode(text: String, addBos: Boolean = true, parseSpecial: Boolean = true): IntArray {
         val ids = ArrayList<Int>(text.length + 2)
-        if (addBos) ids.add(vocab.bosId)
+        if (addBos && vocab.bosId in vocab.tokens.indices) ids.add(vocab.bosId)
         if (text.isEmpty()) return ids.toIntArray()
 
-        if (!parseSpecial) {
-            encodePlainSpan(text, ids)
+        if (!parseSpecial || specialTokensSorted.isEmpty()) {
+            encodePlainSpan(text, isFirstSpan = true, outIds = ids)
             return ids.toIntArray()
         }
 
         var cursor = 0
+        var firstPlain = true
         while (cursor < text.length) {
-            var nextMatchPos = Int.MAX_VALUE
-            var nextMatchTok: Pair<String, Int>? = null
-            for (sp in specialTokens) {
+            var nextPos = Int.MAX_VALUE
+            var matched: Pair<String, Int>? = null
+            for (sp in specialTokensSorted) {
                 val idx = text.indexOf(sp.first, startIndex = cursor)
-                if (idx >= 0 && idx < nextMatchPos) {
-                    nextMatchPos = idx
-                    nextMatchTok = sp
+                if (idx >= 0 && idx < nextPos) {
+                    nextPos = idx
+                    matched = sp
                 }
             }
-            if (nextMatchTok == null) {
-                encodePlainSpan(text.substring(cursor), ids)
+            if (matched == null) {
+                encodePlainSpan(text.substring(cursor), isFirstSpan = firstPlain, outIds = ids)
                 break
             }
-            if (nextMatchPos > cursor) {
-                encodePlainSpan(text.substring(cursor, nextMatchPos), ids)
+            if (nextPos > cursor) {
+                encodePlainSpan(text.substring(cursor, nextPos), isFirstSpan = firstPlain, outIds = ids)
+                firstPlain = false
             }
-            ids.add(nextMatchTok.second)
-            cursor = nextMatchPos + nextMatchTok.first.length
+            ids.add(matched.second)
+            firstPlain = false
+            cursor = nextPos + matched.first.length
         }
         return ids.toIntArray()
     }
 
-    private fun encodePlainSpan(span: String, outIds: MutableList<Int>) {
+    private fun encodePlainSpan(span: String, isFirstSpan: Boolean, outIds: MutableList<Int>) {
         if (span.isEmpty()) return
-        val bytes = span.toByteArray(Charsets.UTF_8)
-        val pieces = ArrayList<String>(bytes.size)
-        for (b in bytes) {
-            pieces.add(byteToToken(b.toInt() and 0xFF))
+        when (style) {
+            BpeStyle.SENTENCEPIECE -> encodeSentencePiece(span, isFirstSpan, outIds)
+            BpeStyle.GPT2_BYTE -> encodeGpt2Byte(span, outIds)
+            BpeStyle.NATIVE_AXM -> encodeNativeAxm(span, outIds)
         }
+    }
 
-        // Greedy lowest-rank BPE merge loop
-        while (pieces.size >= 2) {
-            var bestRank = Int.MAX_VALUE
-            var bestIdx = -1
-            for (i in 0 until pieces.size - 1) {
-                val r = mergeRank[pieces[i] to pieces[i + 1]]
-                if (r != null && r < bestRank) {
-                    bestRank = r
-                    bestIdx = i
+    private fun encodeSentencePiece(span: String, isFirstSpan: Boolean, outIds: MutableList<Int>) {
+        val replaced = span.replace(' ', '\u2581')
+        val normalized = if (isFirstSpan) "\u2581$replaced" else replaced
+        val pieces = ArrayList<String>(normalized.length)
+        var i = 0
+        while (i < normalized.length) {
+            val cp = Character.codePointAt(normalized, i)
+            val s = String(Character.toChars(cp))
+            if (tokenToId.containsKey(s)) {
+                pieces.add(s)
+            } else {
+                for (b in s.toByteArray(Charsets.UTF_8)) {
+                    pieces.add("<0x%02X>".format(b.toInt() and 0xFF))
                 }
             }
-            if (bestIdx < 0) break
-            pieces[bestIdx] = pieces[bestIdx] + pieces[bestIdx + 1]
-            pieces.removeAt(bestIdx + 1)
+            i += Character.charCount(cp)
         }
 
+        runBpeMerges(pieces)
         for (p in pieces) {
             val id = tokenToId[p]
             if (id != null) {
                 outIds.add(id)
             } else {
-                // Byte-level fallback guarantees 100% lossless round-trip for any UTF-8 input
-                val rawBytes = p.toByteArray(Charsets.UTF_8)
-                for (rb in rawBytes) {
-                    outIds.add(tokenToId[byteToToken(rb.toInt() and 0xFF)] ?: vocab.padId)
+                for (b in p.toByteArray(Charsets.UTF_8)) {
+                    outIds.add(tokenToId["<0x%02X>".format(b.toInt() and 0xFF)] ?: vocab.padId)
                 }
+            }
+        }
+    }
+
+    private fun encodeGpt2Byte(span: String, outIds: MutableList<Int>) {
+        val bytes = span.toByteArray(Charsets.UTF_8)
+        val pieces = ArrayList<String>(bytes.size)
+        for (b in bytes) {
+            pieces.add(GPT2_BYTE_TO_CHAR[b.toInt() and 0xFF].toString())
+        }
+        runBpeMerges(pieces)
+        for (p in pieces) {
+            val id = tokenToId[p]
+            if (id != null) {
+                outIds.add(id)
+            } else {
+                for (ch in p) {
+                    val single = tokenToId[ch.toString()]
+                    if (single != null) outIds.add(single)
+                }
+            }
+        }
+    }
+
+    private fun encodeNativeAxm(span: String, outIds: MutableList<Int>) {
+        val bytes = span.toByteArray(Charsets.UTF_8)
+        val pieces = ArrayList<String>(bytes.size)
+        for (b in bytes) {
+            pieces.add(byteToNativeToken(b.toInt() and 0xFF))
+        }
+        runBpeMerges(pieces)
+        for (p in pieces) {
+            val id = tokenToId[p]
+            if (id != null) {
+                outIds.add(id)
+            } else {
+                for (rb in p.toByteArray(Charsets.UTF_8)) {
+                    outIds.add(tokenToId[byteToNativeToken(rb.toInt() and 0xFF)] ?: vocab.padId)
+                }
+            }
+        }
+    }
+
+    private fun runBpeMerges(pieces: MutableList<String>) {
+        if (pieces.size < 2) return
+        if (mergeRank.isNotEmpty()) {
+            while (pieces.size >= 2) {
+                var bestRank = Int.MAX_VALUE
+                var bestIdx = -1
+                for (i in 0 until pieces.size - 1) {
+                    val r = mergeRank[pieces[i] to pieces[i + 1]]
+                    if (r != null && r < bestRank) {
+                        bestRank = r
+                        bestIdx = i
+                    }
+                }
+                if (bestIdx < 0) break
+                pieces[bestIdx] = pieces[bestIdx] + pieces[bestIdx + 1]
+                pieces.removeAt(bestIdx + 1)
+            }
+        } else if (style == BpeStyle.SENTENCEPIECE) {
+            // SentencePiece GGUFs (e.g. TinyLlama) rank merges via vocab scores
+            while (pieces.size >= 2) {
+                var bestScore = Float.NEGATIVE_INFINITY
+                var bestIdx = -1
+                for (i in 0 until pieces.size - 1) {
+                    val merged = pieces[i] + pieces[i + 1]
+                    val id = tokenToId[merged]
+                    if (id != null) {
+                        val sc = vocab.scores.getOrElse(id) { 0f }
+                        if (sc > bestScore) {
+                            bestScore = sc
+                            bestIdx = i
+                        }
+                    }
+                }
+                if (bestIdx < 0) break
+                pieces[bestIdx] = pieces[bestIdx] + pieces[bestIdx + 1]
+                pieces.removeAt(bestIdx + 1)
             }
         }
     }
 
     fun decode(ids: IntArray, skipSpecialTokens: Boolean = true): String {
         val byteList = ArrayList<Byte>(ids.size * 2)
+        var emittedNonSpecial = false
         for (id in ids) {
-            if (isSpecialId(id)) {
-                if (!skipSpecialTokens) {
+            if (id in specialIdSet) {
+                if (!skipSpecialTokens && id in vocab.tokens.indices) {
                     for (b in vocab.tokens[id].toByteArray(Charsets.UTF_8)) byteList.add(b)
                 }
                 continue
             }
-            appendTokenBytes(id, byteList)
+            val tb = tokenBytes(id, skipSpecialTokens = true)
+            for (b in tb) byteList.add(b)
+            if (tb.isNotEmpty()) emittedNonSpecial = true
         }
-        return String(byteList.toByteArray(), Charsets.UTF_8)
+        val raw = String(byteList.toByteArray(), Charsets.UTF_8)
+        return if (style == BpeStyle.SENTENCEPIECE && emittedNonSpecial && raw.startsWith(' ')) {
+            raw.substring(1)
+        } else {
+            raw
+        }
     }
 
     fun tokenBytes(id: Int, skipSpecialTokens: Boolean = true): ByteArray {
         if (id < 0 || id >= vocab.tokens.size) return ByteArray(0)
-        if (isSpecialId(id)) {
+        if (id in specialIdSet) {
             return if (skipSpecialTokens) ByteArray(0) else vocab.tokens[id].toByteArray(Charsets.UTF_8)
         }
-        val list = ArrayList<Byte>(8)
-        appendTokenBytes(id, list)
-        return list.toByteArray()
+        val tok = vocab.tokens[id]
+        return when (style) {
+            BpeStyle.GPT2_BYTE -> decodeGpt2TokenBytes(tok)
+            BpeStyle.SENTENCEPIECE -> {
+                val out = ArrayList<Byte>(tok.length + 2)
+                appendHexOrUtf8Bytes(tok.replace('\u2581', ' '), out)
+                out.toByteArray()
+            }
+            BpeStyle.NATIVE_AXM -> {
+                val out = ArrayList<Byte>(tok.length + 2)
+                appendHexOrUtf8Bytes(tok, out)
+                out.toByteArray()
+            }
+        }
     }
 
     fun decodeToken(id: Int): String = String(tokenBytes(id), Charsets.UTF_8)
 
-    private fun isSpecialId(id: Int): Boolean =
-        id == vocab.padId || id == vocab.bosId || id == vocab.eosId ||
-            id == vocab.userId || id == vocab.assistantId
+    private fun decodeGpt2TokenBytes(tok: String): ByteArray {
+        val out = ArrayList<Byte>(tok.length)
+        var i = 0
+        while (i < tok.length) {
+            val ch = tok[i]
+            val mapped = GPT2_CHAR_TO_BYTE[ch]
+            if (mapped != null) {
+                out.add(mapped.toByte())
+            } else {
+                val cp = Character.codePointAt(tok, i)
+                val s = String(Character.toChars(cp))
+                for (b in s.toByteArray(Charsets.UTF_8)) out.add(b)
+                i += Character.charCount(cp)
+                continue
+            }
+            i++
+        }
+        return out.toByteArray()
+    }
 
-    private fun appendTokenBytes(id: Int, out: MutableList<Byte>) {
-        if (id < 0 || id >= vocab.tokens.size) return
-        val tok = vocab.tokens[id]
+    private fun appendHexOrUtf8Bytes(tok: String, out: MutableList<Byte>) {
         var i = 0
         while (i < tok.length) {
             val c = tok[i]
@@ -340,31 +522,83 @@ class BpeTokenizer(val vocab: BpeVocab) {
         const val USER_TOKEN = "<|user|>"
         const val ASSISTANT_TOKEN = "<|assistant|>"
 
-        private fun byteToToken(b: Int): String =
+        private val KNOWN_SPECIAL_LITERALS = listOf(
+            "<|im_start|>",
+            "<|im_end|>",
+            "<|eot_id|>",
+            "<|start_header_id|>",
+            "<|end_header_id|>",
+            "<|endoftext|>",
+            "<|bos|>",
+            "<|eos|>",
+            "<bos>",
+            "<eos>",
+            "<unk>",
+            "<s>",
+            "</s>",
+        )
+
+        private val CHAT_STOP_TOKENS = setOf(
+            "<|eos|>",
+            "<eos>",
+            "</s>",
+            "<|im_end|>",
+            "<|eot_id|>",
+            "<|endoftext|>",
+            "<|user|>",
+        )
+
+        /**
+         * Standard GPT-2 / Qwen2 / SmolLM2 256-entry bytes-to-unicode bijection.
+         */
+        val GPT2_BYTE_TO_CHAR: CharArray = CharArray(256).apply {
+            val isDirect = BooleanArray(256)
+            for (b in 33..126) isDirect[b] = true
+            for (b in 161..172) isDirect[b] = true
+            for (b in 174..255) isDirect[b] = true
+            var extra = 256
+            for (b in 0..255) {
+                this[b] = if (isDirect[b]) b.toChar() else (extra++).toChar()
+            }
+        }
+
+        val GPT2_CHAR_TO_BYTE: Map<Char, Int> = HashMap<Char, Int>(512).apply {
+            for (b in 0..255) put(GPT2_BYTE_TO_CHAR[b], b)
+        }
+
+        private fun byteToNativeToken(b: Int): String =
             if (b in 32..126 && b != '<'.code && b != '>'.code) b.toChar().toString()
             else "<0x%02X>".format(b)
+
+        private fun isWordInnerToken(tok: String): Boolean {
+            if (tok.isEmpty() || tok.startsWith("<0x")) return false
+            for (ch in tok) {
+                val c = ch.code
+                val ok = (c in 'a'.code..'z'.code) || (c in 'A'.code..'Z'.code) || (c in '0'.code..'9'.code) || c == '_'.code
+                if (!ok) return false
+            }
+            return true
+        }
 
         /**
          * Trains a byte-level BPE vocabulary directly from a raw UTF-8 text corpus.
          * Exact reserved special token IDs:
          *   0=<|pad|>, 1=<|bos|>, 2=<|eos|>, 3=<|user|>, 4=<|assistant|>
-         * followed by IDs 5..260 (all 256 raw byte tokens) and learned BPE merges.
+         * followed by IDs 5..260 (all 256 raw byte tokens) and learned word-level BPE merges.
          */
         fun trainBpeVocab(corpus: String, targetVocabSize: Int): BpeVocab {
             val tokens = ArrayList<String>(targetVocabSize.coerceAtLeast(261))
             val scores = ArrayList<Float>(targetVocabSize.coerceAtLeast(261))
             val merges = ArrayList<Pair<String, String>>()
 
-            // Exact special tokens at IDs 0..4
             tokens.add(PAD_TOKEN); scores.add(0f)       // 0
             tokens.add(BOS_TOKEN); scores.add(0f)       // 1
             tokens.add(EOS_TOKEN); scores.add(0f)       // 2
             tokens.add(USER_TOKEN); scores.add(0f)      // 3
             tokens.add(ASSISTANT_TOKEN); scores.add(0f) // 4
 
-            // Full 256 byte base alphabet at IDs 5..260
             for (b in 0..255) {
-                tokens.add(byteToToken(b))
+                tokens.add(byteToNativeToken(b))
                 scores.add(0f)
             }
 
@@ -381,17 +615,21 @@ class BpeTokenizer(val vocab: BpeVocab) {
                 )
             }
 
-            val sample = if (corpus.length > 65536) corpus.substring(0, 65536) else corpus
+            val rawSample = if (corpus.length > 131072) corpus.substring(0, 131072) else corpus
+            val sample = rawSample.replace(Regex("""<\|[a-zA-Z0-9_]+\|>"""), " ")
             val rawBytes = sample.toByteArray(Charsets.UTF_8)
             val seq = ArrayList<String>(rawBytes.size)
-            for (b in rawBytes) seq.add(byteToToken(b.toInt() and 0xFF))
+            for (b in rawBytes) seq.add(byteToNativeToken(b.toInt() and 0xFF))
 
             val numMerges = targetVocabSize - tokens.size
             for (m in 0 until numMerges) {
                 if (seq.size < 2) break
                 val pairCounts = HashMap<String, Int>(4096)
                 for (i in 0 until seq.size - 1) {
-                    val key = "${seq[i]}\u0000${seq[i + 1]}"
+                    val left = seq[i]
+                    val right = seq[i + 1]
+                    if (!isWordInnerToken(left) || !isWordInnerToken(right)) continue
+                    val key = "$left\u0000$right"
                     pairCounts[key] = (pairCounts[key] ?: 0) + 1
                 }
                 var bestKey: String? = null

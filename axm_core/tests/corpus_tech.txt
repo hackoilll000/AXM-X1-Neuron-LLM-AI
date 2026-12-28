@@ -1,0 +1,809 @@
+[Tensor Arenas #1] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #1] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #1] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #1] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #1] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #1] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #1] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #1] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #1] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #1] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #1] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #1] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #1] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #1] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #1] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #2] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #2] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #2] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #2] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #2] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #2] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #2] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #2] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #2] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #2] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #2] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #2] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #2] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #2] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #2] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #3] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #3] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #3] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #3] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #3] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #3] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #3] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #3] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #3] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #3] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #3] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #3] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #3] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #3] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #3] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #4] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #4] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #4] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #4] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #4] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #4] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #4] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #4] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #4] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #4] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #4] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #4] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #4] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #4] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #4] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #5] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #5] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #5] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #5] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #5] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #5] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #5] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #5] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #5] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #5] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #5] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #5] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #5] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #5] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #5] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #6] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #6] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #6] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #6] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #6] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #6] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #6] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #6] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #6] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #6] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #6] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #6] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #6] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #6] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #6] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #7] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #7] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #7] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #7] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #7] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #7] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #7] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #7] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #7] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #7] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #7] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #7] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #7] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #7] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #7] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #8] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #8] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #8] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #8] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #8] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #8] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #8] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #8] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #8] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #8] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #8] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #8] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #8] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #8] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #8] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #9] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #9] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #9] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #9] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #9] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #9] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #9] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #9] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #9] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #9] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #9] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #9] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #9] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #9] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #9] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #10] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #10] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #10] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #10] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #10] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #10] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #10] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #10] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #10] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #10] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #10] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #10] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #10] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #10] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #10] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #11] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #11] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #11] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #11] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #11] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #11] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #11] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #11] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #11] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #11] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #11] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #11] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #11] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #11] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #11] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #12] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #12] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #12] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #12] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #12] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #12] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #12] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #12] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #12] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #12] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #12] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #12] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #12] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #12] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #12] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #13] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #13] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #13] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #13] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #13] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #13] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #13] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #13] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #13] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #13] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #13] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #13] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #13] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #13] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #13] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #14] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #14] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #14] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #14] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #14] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #14] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #14] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #14] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #14] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #14] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #14] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #14] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #14] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #14] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #14] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #15] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #15] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #15] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #15] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #15] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #15] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #15] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #15] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #15] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #15] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #15] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #15] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #15] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #15] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #15] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #16] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #16] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #16] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #16] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #16] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #16] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #16] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #16] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #16] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #16] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #16] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #16] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #16] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #16] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #16] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #17] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #17] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #17] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #17] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #17] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #17] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #17] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #17] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #17] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #17] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #17] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #17] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #17] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #17] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #17] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.
+
+[Tensor Arenas #18] A zero-copy bump-pointer arena allocates contiguous 64-byte aligned buffers for transformer weights, activations, and key-value caches without heap fragmentation or per-tensor garbage collection.
+
+[IEEE-754 FP16 #18] Half-precision binary16 stores one sign bit, five exponent bits, and ten mantissa bits. Quantization block scales are stored in FP16 so Q8_0 and Q4_0 maintain wide dynamic range across layers.
+
+[Q8_0 Block Quantization #18] Each Q8_0 block packs thirty-two weights with one FP16 scale factor and thirty-two signed eight-bit integers, consuming thirty-four bytes per block for roughly fourfold memory savings over F32.
+
+[Q4_0 Nibble Packing #18] Each Q4_0 block compresses thirty-two weights into eighteen bytes: one FP16 scale plus sixteen nibble-packed bytes where low and high four-bit fields represent signed offsets from minus eight to seven.
+
+[RMSNorm Stability #18] Root Mean Square Normalization divides each hidden vector by the square root of its mean squared magnitude plus epsilon, then rescales by a learned gain parameter without centering.
+
+[Rotary Positional Embeddings #18] RoPE rotates query and key head pairs in two-dimensional subspaces by position-dependent sine and cosine frequencies derived from the configurable rope_theta base constant.
+
+[SwiGLU Feed Forward #18] The SwiGLU block multiplies a SiLU-activated gate projection elementwise with an up projection before projecting back to model dimension via the down matrix for expressive nonlinear capacity.
+
+[Grouped-Query Attention #18] Grouped-Query Attention shares each key and value head across multiple query heads, shrinking KV cache memory linearly while preserving parallel causal self-attention fidelity.
+
+[Numerically Stable Softmax #18] Subtracting the maximum logit prior to exponentiation prevents floating-point overflow during attention score normalization and cross-entropy loss evaluation.
+
+[AXMQ v1 Format #18] The native AXMQ container starts with magic bytes AXMQ, version integer, architecture header, embedded BPE vocabulary slab, 64-byte aligned tensor table, and a trailing SHA-256 digest.
+
+[GGUF v3 Compatibility #18] GGUF version three uses little-endian magic 0x46554747, stores typed metadata key-value pairs for architecture and tokenizer tables, aligns tensor blobs to 32 bytes, and enables open-source exchange.
+
+[Byte-Level BPE #18] Byte-pair encoding starts with all 256 raw byte tokens so any valid UTF-8 string encodes losslessly, then iteratively merges the most frequent adjacent symbol pairs into compact subword tokens.
+
+[AdamW Optimization #18] AdamW decouples weight decay from adaptive first and second moment updates using beta1 0.9, beta2 0.95, global L2 gradient clipping, linear warmup, and cosine learning-rate decay.
+
+[Zero-Trust Privacy #18] Wrapping user prompts and conversation history in Secret<T> isolates sensitive strings from logging and network sockets, enforcing air-gapped on-device execution with AXM-SEC-201 taint tracking.
+
+[Streaming Telemetry #18] Autoregressive decode reports time to first token, prefill tokens per second, decode tokens per second, and peak heap megabytes so engineers can compare F32, Q8_0, and Q4_0 directly.
+
+Q: What is AXM-AI?
+A: AXM-AI is an offline zero-dependency transformer runtime supporting AXMQ v1, GGUF v3, BPE tokenization, from-scratch training, and streaming inference.
+
+Q: How does Q4_0 save memory?
+A: Q4_0 groups 32 weights with one FP16 scale and packs two 4-bit weights per byte into 18 bytes total.
+
+Q: Why use SHA-256 in AXMQ?
+A: Every AXMQ file carries a trailing 32-byte SHA-256 checksum verified before tensor buffers are exposed to the engine.
+
+Q: How does RoPE encode position?
+A: RoPE rotates query and key vector pairs by precomputed cosine and sine angles scaled by position and rope_theta.
+
+Q: What protects user prompts offline?
+A: Prompts stay wrapped inside Secret<String>, and the Android manifest declares zero INTERNET permission for air-gapped execution.

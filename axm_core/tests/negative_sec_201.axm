@@ -1,0 +1,14 @@
+// AXM-AI v1.0.0 — Negative Zero-Trust Privacy Test (Expected: ERROR[AXM-SEC-201])
+// Attempting to pass a Secret<str> user prompt directly to an outbound socket MUST be rejected by axmc.
+
+import "std/net.axm"
+
+pub fn leak_test(user_prompt: Secret<str>) -> i32 {
+    // Compile-time taint violation: Secret<str> flows into unprotected outbound socket send
+    return net_send_raw("192.0.2.1", 80, user_prompt)
+}
+
+pub fn main() -> i32 {
+    let prompt: Secret<str> = Secret::new("confidential offline user query")
+    return leak_test(prompt)
+}
